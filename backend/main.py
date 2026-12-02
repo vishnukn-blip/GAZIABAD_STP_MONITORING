@@ -798,7 +798,7 @@ def seed_historical_postings(cursor):
                 base_kwh, base_lvl, base_curr = 5200.0, 45.0, 14.0
 
             motors_list = motor_names_map.get(dev_id, ["M1_40_HP", "M2_30_HP", "M3", "M4", "M5"])
-            num_mfms = 3 if dev_id in ["350435032683868", "350435032689659"] else 2
+            num_mfms = 3 if dev_id == "350435032683868" else 2
             
             # Generate timestamps covering past 365 days
             timestamps = []
@@ -1486,7 +1486,10 @@ async def get_electrical_telemetry(device_id: str, meter_id: Optional[str] = Non
 
     m_id_str = str(meter_id or "1")
     m_num = int(m_id_str) if m_id_str.isdigit() else 1
-    motor_channel = str(m_num - 1) if m_num >= 2 else "1"
+    if "350435032689659" in str(device_id):
+        motor_channel = str(m_num)
+    else:
+        motor_channel = str(m_num - 1) if m_num >= 2 else "1"
     param_key = f"current_{motor_channel}"
 
     if "98203928" in str(device_id):
@@ -1681,7 +1684,7 @@ PLANT_DEFAULT_METERS = {
     "350435032683868": ["2", "3", "4"],
     "350435032680674": ["2", "3"],
     "350435032681912": ["2", "3"],
-    "350435032689659": ["2", "3"],
+    "350435032689659": ["1", "2"],
     "98203928": ["1"]
 }
 
@@ -1887,7 +1890,7 @@ async def get_telemetry_reports(
             dev_id = r[1]
             if not mfm_meters:
                 motors_list = motor_names_map.get(dev_id, ["M1_40_HP", "M2_30_HP", "M3", "M4", "M5"])
-                num_mfms = 3 if dev_id in ["350435032683868", "350435032689659"] else 2
+                num_mfms = 3 if dev_id == "350435032683868" else 2
                 v_val = r[7] if r[7] else 405.0
                 i_val = r[8] if r[8] else 25.0
                 kw_val = r[9] if r[9] else 18.0

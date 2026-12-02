@@ -28,9 +28,10 @@ interface TankCardProps {
   total: number;
   onSelectMotor?: (motor: any, tankName: string) => void;
   selectedStatus?: any;
+  deviceId?: string;
 }
 
-const TankCard: React.FC<TankCardProps> = ({ tankLayout, telemetry, index, onSelectMotor, selectedStatus }) => {
+const TankCard: React.FC<TankCardProps> = ({ tankLayout, telemetry, index, onSelectMotor, selectedStatus, deviceId }) => {
   const level = telemetry?.water_level_percent ?? 0;
   const capacity = tankLayout.capacity_liters || 8000000;
   const totalDepthMeters = (tankLayout as any).depth_meters ||
@@ -273,7 +274,7 @@ const TankCard: React.FC<TankCardProps> = ({ tankLayout, telemetry, index, onSel
           const ms = telemetry?.motors.find(m => m.run_param_key === motor.run_param_key) || telemetry?.motors[mi];
           const motorDisplayName = motor.name || (motor as any).motor_name || `Motor ${mi + 1}`;
           const isTripped = ms?.is_tripped ?? false;
-          const mId = String(mi + 2);
+          const mId = String(mi + (deviceId === '350435032689659' || deviceId === '98203928' ? 1 : 2));
           const motorAmp = selectedStatus?.meterAmperesMap?.[mId] ?? 0;
           const isPlantManual = selectedStatus?.operatingMode === 'MANUAL';
           const isRawRunning = ms?.is_running === true;
@@ -629,10 +630,11 @@ const DashboardPage: React.FC = () => {
     const trip = motors.filter((m: any) => m.is_tripped).length;
     const manualActiveMotors = Object.values(meterAmperesMap).filter((amp: any) => amp > 0.05).length;
 
+    const meterOffset = (data?.device_id === '350435032689659' || data?.device_id === '98203928') ? 1 : 2;
     const totalActiveMotors = motors.length > 0
       ? motors.filter((m: any, idx: number) => {
           if (m.is_tripped) return false;
-          const mId = String(idx + 2);
+          const mId = String(idx + meterOffset);
           const amp = meterAmperesMap[mId] ?? (idx === 0 ? (meterAmperesMap['1'] ?? 0) : 0);
           return Boolean(m.is_running) || amp > 0.05;
         }).length
@@ -1524,6 +1526,7 @@ const DashboardPage: React.FC = () => {
                                 total={layout.tanks.length}
                                 onSelectMotor={(m, tName) => setSelectedMotorModal({ motor: m, tankName: tName })}
                                 selectedStatus={deviceStatusMap[selectedDeviceId]}
+                                deviceId={selectedDeviceId}
                               />
                             );
                           })}

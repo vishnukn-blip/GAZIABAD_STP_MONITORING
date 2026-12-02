@@ -98,7 +98,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
     const count = isDaily ? 24 : isWeekly ? 28 : isMonthly ? 30 : 52;
 
     const plantMotors = DEFAULT_PLANT_MOTORS[selectedDevice] || ['M1_40_HP', 'M2_30_HP', 'M3', 'M4', 'M5'];
-    const numMfms = selectedDevice === '350435032683868' || selectedDevice === '350435032689659' ? 3 : 2;
+    const numMfms = selectedDevice === '350435032683868' ? 3 : 2;
 
     const postings: any[] = [];
     const now = new Date();
