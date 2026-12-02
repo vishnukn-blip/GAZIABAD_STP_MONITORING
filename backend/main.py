@@ -1151,6 +1151,14 @@ async def receive_electrical_telemetry(
             except Exception:
                 pass
         
+        qp = dict(request.query_params)
+        has_elec_qp = any(k in qp for k in ("v1n", "v_ln", "v_ll", "i1", "i_avg", "total_kw", "kwh"))
+
+        if not data_dict and not has_elec_qp:
+            req_dev = str(qp.get("device_id") or device_id or "350435032683868")
+            req_meter = qp.get("meter_id")
+            return await get_electrical_telemetry(device_id=req_dev, meter_id=req_meter)
+
         if not data_dict:
             data_dict = {
                 "device_id": device_id,
