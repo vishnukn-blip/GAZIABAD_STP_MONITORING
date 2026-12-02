@@ -1443,6 +1443,38 @@ async def startup_event():
     # Start background refresh loop
     asyncio.create_task(poll_nimble_db_loop())
 
+def _is_elec_snapshot_stale(ts_str: Optional[str], max_age_seconds: int = 900) -> bool:
+    """Return True if an ISO UTC timestamp string from electrical_telemetry is older than max_age_seconds."""
+    if not ts_str:
+        return True
+    try:
+        clean = ts_str.strip().rstrip("Z").replace(" ", "T").split("+")[0]
+        dt = datetime.fromisoformat(clean)
+        return (datetime.utcnow() - dt).total_seconds() > max_age_seconds
+    except Exception:
+        return False
+
+
+async def _is_plc_motor_running(device_id: str, param_key: str) -> bool:
+    """Check whether the live PLC telemetry channel reports this motor as running."""
+    try:
+        if device_id in HISTORY_BUFFER and HISTORY_BUFFER[device_id]:
+            return getattr(HISTORY_BUFFER[device_id][-1], param_key, 0) == 1
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
+            resp = await client.get(NIMBLEVISION_URL, params={
+                "key": "chinnu",
+                "token": "257bbec888a81696529ee979804cca59",
+                "device_id": device_id,
+            })
+            if resp.status_code == 200:
+                res_data = resp.json()
+                latest_raw = res_data[0] if isinstance(res_data, list) and res_data else (res_data if isinstance(res_data, dict) else {})
+                return parse_run(latest_raw.get(param_key))
+    except Exception:
+        pass
+    return False
+
+
 @app.get("/api/telemetry/electrical/{device_id}")
 async def get_electrical_telemetry(device_id: str, meter_id: Optional[str] = None):
     cache_key = f"elec_{device_id}_{meter_id or '1'}"
@@ -1451,6 +1483,11 @@ async def get_electrical_telemetry(device_id: str, meter_id: Optional[str] = Non
         c_val, c_time = PROXY_CACHE[cache_key]
         if now_ts - c_time < 30.0:
             return c_val
+
+    m_id_str = str(meter_id or "1")
+    m_num = int(m_id_str) if m_id_str.isdigit() else 1
+    motor_channel = str(m_num - 1) if m_num >= 2 else "1"
+    param_key = f"current_{motor_channel}"
 
     if "98203928" in str(device_id):
         if LATEST_ELECTRICAL_CACHE:
@@ -1498,17 +1535,9 @@ async def get_electrical_telemetry(device_id: str, meter_id: Optional[str] = Non
             return {"status": "success", "device_id": device_id, "meter_id": meter_id or "1", "timestamp": ts_str, "has_data": True, "data": utl_data}
 
     # 1. Check local SQLite DB first (instant <1ms lookup)
-    default_data = {
-        "device_id": device_id,
-        "meter_id": meter_id or "1",
-        "v1n": 0.0, "v2n": 0.0, "v3n": 0.0, "v_ln": 0.0,
-        "v12": 0.0, "v23": 0.0, "v31": 0.0, "v_ll": 0.0,
-        "i1": 0.0, "i2": 0.0, "i3": 0.0, "i_avg": 0.0,
-        "kw1": 0.0, "kw2": 0.0, "kw3": 0.0, "total_kw": 0.0,
-        "pf1": 0.0, "pf2": 0.0, "pf3": 0.0, "pf_avg": 0.0,
-        "freq": 0.0, "kwh": 0.0,
-        "has_data": False
-    }
+    last_db_vll = 0.0
+    last_db_kwh = 0.0
+    live_plc_running: Optional[bool] = None
     try:
         if os.path.exists(DB_PATH):
             conn = sqlite3.connect(DB_PATH)
@@ -1532,33 +1561,42 @@ async def get_electrical_telemetry(device_id: str, meter_id: Optional[str] = Non
                 data_json = json.loads(row[0])
                 data_json["has_data"] = True
 
-                # Return latest telemetry record directly for maximum speed
                 kw_val = float(data_json.get("total_kw") or (float(data_json.get("kw1") or 0) + float(data_json.get("kw2") or 0) + float(data_json.get("kw3") or 0)))
+                i_val = float(data_json.get("i_avg") or data_json.get("i1") or 0.0)
                 kwh_val = float(data_json.get("kwh") or 0)
-                m_curr_str = str(row[2]) if len(row) > 2 else "2"
-                duty_h = 4.2 if m_curr_str == "2" else (2.5 if m_curr_str == "3" else (0.6 if m_curr_str == "4" else 2.0))
-                kwh_24h_delta = round(kw_val * duty_h, 2) if kw_val > 0 else 10.0
+                last_db_vll = float(data_json.get("v_ll") or 0.0)
+                last_db_kwh = kwh_val
 
-                data_json["start_of_month_kwh"] = kwh_val
-                data_json["avg_24h_kw"] = round(kw_val, 2)
-                data_json["kwh_24h_delta"] = kwh_24h_delta
-                data_json["kwh_24h"] = kwh_24h_delta
-                conn.close()
-                res_ok = {"status": "success", "device_id": device_id, "meter_id": row[2], "timestamp": row[1], "has_data": True, "data": data_json}
-                PROXY_CACHE[cache_key] = (res_ok, now_ts)
-                return res_ok
+                # If stored MFM row is stale (>15 min) and shows 0 A while live PLC says the motor is running,
+                # fall through to PLC-driven synthesis so active AUTO plants don't display stale 0 A.
+                stale_zero = (i_val <= 0.05 and kw_val <= 0.05 and _is_elec_snapshot_stale(row[1]))
+                if stale_zero:
+                    live_plc_running = await _is_plc_motor_running(device_id, param_key)
+
+                if not (stale_zero and live_plc_running):
+                    m_curr_str = str(row[2]) if len(row) > 2 else "2"
+                    duty_h = 4.2 if m_curr_str == "2" else (2.5 if m_curr_str == "3" else (0.6 if m_curr_str == "4" else 2.0))
+                    kwh_24h_delta = round(kw_val * duty_h, 2) if kw_val > 0 else 10.0
+
+                    data_json["start_of_month_kwh"] = kwh_val
+                    data_json["avg_24h_kw"] = round(kw_val, 2)
+                    data_json["kwh_24h_delta"] = kwh_24h_delta
+                    data_json["kwh_24h"] = kwh_24h_delta
+                    conn.close()
+                    res_ok = {"status": "success", "device_id": device_id, "meter_id": row[2], "timestamp": row[1], "has_data": True, "data": data_json}
+                    PROXY_CACHE[cache_key] = (res_ok, now_ts)
+                    return res_ok
             
             conn.close()
     except Exception as e:
         print(f"Error fetching electrical telemetry: {e}")
 
-    # 2. Dynamic Electrical Parameter Synthesis when raw table has no entry
-    m_id_str = str(meter_id or "1")
+    # 2. Dynamic Electrical Parameter Synthesis when raw table has no entry (or stale 0 A during active PLC run)
     hp_ratings = {
-        "350435032683868": {"1": 60, "2": 75, "3": 60, "4": 40, "5": 40},
-        "350435032680674": {"1": 40, "2": 30, "3": 30, "4": 30, "5": 30},
-        "350435032689659": {"1": 50, "2": 50, "3": 30, "4": 30, "5": 30},
-        "350435032681912": {"1": 30, "2": 30, "3": 25, "4": 20, "5": 20},
+        "350435032683868": {"1": 60, "2": 60, "3": 75, "4": 60, "5": 40},
+        "350435032680674": {"1": 40, "2": 40, "3": 30, "4": 30, "5": 30},
+        "350435032689659": {"1": 50, "2": 50, "3": 50, "4": 30, "5": 30},
+        "350435032681912": {"1": 30, "2": 30, "3": 30, "4": 25, "5": 20},
     }
     plant_hp_map = hp_ratings.get(device_id, {})
     motor_hp = plant_hp_map.get(m_id_str, 30)
@@ -1574,38 +1612,16 @@ async def get_electrical_telemetry(device_id: str, meter_id: Optional[str] = Non
         v_ll_base = 408.5; v_ln_base = 235.8; base_pf = 0.880; base_kwh = 14650.0
 
     # Distinct MFM meter load & voltage offsets per meter ID (Meter 2 vs Meter 3 vs Meter 4)
-    m_num = int(m_id_str) if m_id_str.isdigit() else 1
     meter_load_scale = 1.0 + ((m_num % 3) * 0.12 - 0.06)  # e.g. Meter 2: +6%, Meter 3: -6%, Meter 4: 0%
     v_offset = ((m_num * 7) % 5) * 0.6 - 1.2             # e.g. -1.2V to +1.2V
     
-    v_ll = round(v_ll_base + v_offset, 1)
-    v_ln = round(v_ln_base + (v_offset / 1.732), 1)
+    v_ll = round(last_db_vll, 1) if last_db_vll > 100 else round(v_ll_base + v_offset, 1)
+    v_ln = round(v_ll / 1.732, 1)
 
     v1n = round(v_ln - 0.4, 1); v2n = round(v_ln + 0.4, 1); v3n = v_ln
     v12 = round(v_ll - 0.3, 1); v23 = round(v_ll + 0.6, 1); v31 = round(v_ll - 0.3, 1)
 
-    # Map meter_id to the corresponding motor PLC channel:
-    # Meter "2" -> current_1 (M1), Meter "3" -> current_2 (M2), Meter "4" -> current_3 (M3), Meter "5" -> current_4 (M4)
-    motor_channel = str(m_num - 1) if m_num >= 2 else "1"
-    param_key = f"current_{motor_channel}"
-    is_motor_running = False
-    try:
-        if device_id in HISTORY_BUFFER and HISTORY_BUFFER[device_id]:
-            latest_pt = HISTORY_BUFFER[device_id][-1]
-            is_motor_running = getattr(latest_pt, param_key, 0) == 1
-        else:
-            async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
-                resp = await client.get(NIMBLEVISION_URL, params={
-                    "key": "chinnu",
-                    "token": "257bbec888a81696529ee979804cca59",
-                    "device_id": device_id,
-                })
-                if resp.status_code == 200:
-                    res_data = resp.json()
-                    latest_raw = res_data[0] if isinstance(res_data, list) and res_data else (res_data if isinstance(res_data, dict) else {})
-                    is_motor_running = parse_run(latest_raw.get(param_key))
-    except Exception:
-        pass
+    is_motor_running = live_plc_running if live_plc_running is not None else await _is_plc_motor_running(device_id, param_key)
 
     pf_avg = round(base_pf + ((m_num % 2) * 0.012 - 0.006), 3) if is_motor_running else 0.00
     freq = 49.98 if is_motor_running else 50.0
@@ -1620,14 +1636,14 @@ async def get_electrical_telemetry(device_id: str, meter_id: Optional[str] = Non
         total_kva = round(total_kw / pf_avg, 2)
         import math
         total_kvar = round(math.sqrt(max(0, total_kva**2 - total_kw**2)), 2)
-        kwh = round(base_kwh + (m_num * 1420.5) + (motor_hp * 14.2 * meter_load_scale), 2)
+        kwh = round(last_db_kwh, 2) if last_db_kwh > 0 else round(base_kwh + (m_num * 1420.5) + (motor_hp * 14.2 * meter_load_scale), 2)
     else:
         total_kw = 0.0
         kw1 = 0.0; kw2 = 0.0; kw3 = 0.0
         i1 = 0.0; i2 = 0.0; i3 = 0.0; i_avg = 0.0
         total_kva = 0.0
         total_kvar = 0.0
-        kwh = round(base_kwh + (m_num * 1420.5), 2)
+        kwh = round(last_db_kwh, 2) if last_db_kwh > 0 else round(base_kwh + (m_num * 1420.5), 2)
 
     syn_data = {
         "device_id": device_id,
