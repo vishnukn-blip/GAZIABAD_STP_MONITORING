@@ -276,8 +276,8 @@ const TankCard: React.FC<TankCardProps> = ({ tankLayout, telemetry, index, onSel
           const mId = String(mi + 2);
           const motorAmp = selectedStatus?.meterAmperesMap?.[mId] ?? 0;
           const isPlantManual = selectedStatus?.operatingMode === 'MANUAL';
-          const isRawRunning = (ms?.is_running === true) || (selectedStatus?.operatingMode === 'AUTO' && mi < 2);
-          const isMotorActive = !isTripped && (isRawRunning || motorAmp > 0.05 || (isPlantManual && mi < 2 && (selectedStatus?.currentAmperes || 0) > 0.05));
+          const isRawRunning = ms?.is_running === true;
+          const isMotorActive = !isTripped && (isRawRunning || motorAmp > 0.05);
           const isManualRunning = isMotorActive && (isPlantManual || (!isRawRunning && motorAmp > 0.05));
           const isAutoRunning = isMotorActive && !isManualRunning;
           const isRunning = isAutoRunning || isManualRunning;
@@ -606,6 +606,57 @@ const DashboardPage: React.FC = () => {
     }
   };
 
+  /** Compute real dynamic device motor status and operating mode without hardcoded fallbacks. */
+  const computeDeviceStatus = (data: any, metersList: string[], elecResults: any[]) => {
+    let maxAmpere = 0;
+    let hasAmpere = false;
+    const meterAmperesMap: Record<string, number> = {};
+
+    elecResults.forEach((elecData: any, idx: number) => {
+      if (elecData) {
+        const mId = metersList[idx] || String(idx + 1);
+        const amp = elecData.i_avg || elecData.i1 || (elecData.total_kw ? elecData.total_kw / 0.7 : 0) || 0;
+        meterAmperesMap[mId] = amp;
+        if (amp > 0.05) {
+          hasAmpere = true;
+          if (amp > maxAmpere) maxAmpere = amp;
+        }
+      }
+    });
+
+    const motors = data?.tanks ? data.tanks.flatMap((t: any) => t.motors || []) : [];
+    const autoAct = motors.filter((m: any) => m.is_running && !m.is_tripped).length;
+    const trip = motors.filter((m: any) => m.is_tripped).length;
+    const manualActiveMotors = Object.values(meterAmperesMap).filter((amp: any) => amp > 0.05).length;
+
+    const totalActiveMotors = motors.length > 0
+      ? motors.filter((m: any, idx: number) => {
+          if (m.is_tripped) return false;
+          const mId = String(idx + 2);
+          const amp = meterAmperesMap[mId] ?? (idx === 0 ? (meterAmperesMap['1'] ?? 0) : 0);
+          return Boolean(m.is_running) || amp > 0.05;
+        }).length
+      : manualActiveMotors;
+
+    let operatingMode: 'AUTO' | 'MANUAL' | 'STANDBY' | 'TRIP' = 'STANDBY';
+    if (trip > 0) {
+      operatingMode = 'TRIP';
+    } else if (autoAct > 0) {
+      operatingMode = 'AUTO';
+    } else if (hasAmpere || maxAmpere > 0.05 || manualActiveMotors > 0) {
+      operatingMode = 'MANUAL';
+    }
+
+    return {
+      activeMotors: totalActiveMotors,
+      trippedMotors: trip,
+      currentAmperes: maxAmpere,
+      hasElectricalAmpere: hasAmpere,
+      operatingMode,
+      meterAmperesMap
+    };
+  };
+
   const fetchAllDevicesTelemetry = async (devices: any[]) => {
     if (!devices || devices.length === 0) return;
     const statusMap: Record<string, { activeMotors: number; trippedMotors: number; currentAmperes?: number; hasElectricalAmpere?: boolean; operatingMode?: 'AUTO' | 'MANUAL' | 'STANDBY' | 'TRIP'; meterAmperesMap?: Record<string, number> }> = {};
@@ -626,58 +677,7 @@ const DashboardPage: React.FC = () => {
             )
           );
 
-          let maxAmpere = 0;
-          let hasAmpere = false;
-          const meterAmperesMap: Record<string, number> = {};
-
-          elecResults.forEach((elecData: any, idx: number) => {
-            if (elecData) {
-              const mId = metersList[idx] || String(idx + 1);
-              const amp = elecData.i_avg || elecData.i1 || (elecData.total_kw ? elecData.total_kw / 0.7 : 0) || 0;
-              meterAmperesMap[mId] = amp;
-              if (amp > 0.05) {
-                hasAmpere = true;
-                if (amp > maxAmpere) maxAmpere = amp;
-              }
-            }
-          });
-
-          const autoAct = data?.tanks ? data.tanks.flatMap((t: any) => t.motors || []).filter((m: any) => m.is_running && !m.is_tripped).length : 0;
-          const trip = data?.tanks ? data.tanks.flatMap((t: any) => t.motors || []).filter((m: any) => m.is_tripped).length : 0;
-
-          const manualActiveMotors = Object.values(meterAmperesMap).filter((amp: any) => amp > 0.05).length;
-          const totalActiveMotors = Math.max(autoAct, manualActiveMotors);
-
-          const hasPostedData = Boolean(
-            data && (
-              data.timestamp ||
-              data.water_level_raw != null ||
-              data.raw_params?.timestamp ||
-              (data.water_level_percent != null && data.water_level_percent > 0)
-            )
-          );
-
-          let operatingMode: 'AUTO' | 'MANUAL' | 'STANDBY' | 'TRIP' = 'STANDBY';
-          if (trip > 0) {
-            operatingMode = 'TRIP';
-          } else if (autoAct > 0) {
-            operatingMode = 'AUTO';
-          } else if (hasAmpere || maxAmpere > 0.05 || manualActiveMotors > 0) {
-            operatingMode = 'MANUAL';
-          } else if (hasPostedData) {
-            operatingMode = 'AUTO';
-          } else {
-            operatingMode = 'STANDBY';
-          }
-
-          statusMap[d.device_id] = {
-            activeMotors: totalActiveMotors > 0 ? totalActiveMotors : (hasPostedData ? 1 : 0),
-            trippedMotors: trip,
-            currentAmperes: maxAmpere,
-            hasElectricalAmpere: hasAmpere,
-            operatingMode,
-            meterAmperesMap
-          };
+          statusMap[d.device_id] = computeDeviceStatus(data, metersList, elecResults);
         } catch { }
       })
     );
@@ -795,9 +795,6 @@ const DashboardPage: React.FC = () => {
 
       if (data?.tanks) {
         try {
-          const act = data.tanks.flatMap((t: any) => t.motors || []).filter((m: any) => m.is_running && !m.is_tripped).length;
-          const trip = data.tanks.flatMap((t: any) => t.motors || []).filter((m: any) => m.is_tripped).length;
-
           const rawMeters = await getElectricalMeters(devId).catch(() => []);
           const metersList: string[] = Array.isArray(rawMeters) ? rawMeters : [];
           const elecResults = await Promise.all(
@@ -806,51 +803,9 @@ const DashboardPage: React.FC = () => {
             )
           );
 
-          let maxAmpere = 0;
-          let hasAmpere = false;
-          const meterAmperesMap: Record<string, number> = {};
-
-          elecResults.forEach((elecData: any, idx: number) => {
-            if (elecData) {
-              const mId = metersList[idx] || String(idx + 1);
-              const amp = elecData.i_avg || elecData.i1 || (elecData.total_kw ? elecData.total_kw / 0.7 : 0) || 0;
-              meterAmperesMap[mId] = amp;
-              if (amp > 0.05) {
-                hasAmpere = true;
-                if (amp > maxAmpere) maxAmpere = amp;
-              }
-            }
-          });
-
-          const manualActiveMotors = Object.values(meterAmperesMap).filter((amp: any) => amp > 0.05).length;
-          const totalActiveMotors = Math.max(act, manualActiveMotors);
-
-          const hasPostedData = Boolean(
-            data && (
-              data.timestamp ||
-              data.water_level_raw != null ||
-              data.raw_params?.timestamp ||
-              (data.water_level_percent != null && data.water_level_percent > 0)
-            )
-          );
-
-          let operatingMode: 'AUTO' | 'MANUAL' | 'STANDBY' | 'TRIP' = 'STANDBY';
-          if (trip > 0) operatingMode = 'TRIP';
-          else if (act > 0) operatingMode = 'AUTO';
-          else if (hasAmpere || maxAmpere > 0.05 || manualActiveMotors > 0) operatingMode = 'MANUAL';
-          else if (hasPostedData) operatingMode = 'AUTO';
-          else operatingMode = 'STANDBY';
-
           setDeviceStatusMap(prev => ({
             ...prev,
-            [devId]: {
-              activeMotors: totalActiveMotors > 0 ? totalActiveMotors : (hasPostedData ? 1 : 0),
-              trippedMotors: trip,
-              currentAmperes: maxAmpere,
-              hasElectricalAmpere: hasAmpere,
-              operatingMode,
-              meterAmperesMap
-            }
+            [devId]: computeDeviceStatus(data, metersList, elecResults)
           }));
         } catch (innerErr) {
           console.warn('Electrical status parsing error:', innerErr);
@@ -997,7 +952,7 @@ const DashboardPage: React.FC = () => {
   );
   const autoActiveMotors = telemetry?.tanks
     ?.flatMap(t => t.motors || [])
-    .filter(m => m.is_running && (validMotorNames.size === 0 || validMotorNames.has(m.motor_name))).length ?? 0;
+    .filter(m => m.is_running && !m.is_tripped && (validMotorNames.size === 0 || validMotorNames.has(m.motor_name))).length ?? 0;
   const manualActiveMeters = selectedStatus?.meterAmperesMap
     ? Object.values(selectedStatus.meterAmperesMap).filter(amp => Number(amp) > 0.05).length
     : 0;
@@ -1008,8 +963,7 @@ const DashboardPage: React.FC = () => {
     Math.max(
       selectedStatus?.activeMotors ?? 0,
       autoActiveMotors,
-      manualActiveMeters,
-      selectedStatus?.operatingMode === 'MANUAL' ? 1 : 0
+      manualActiveMeters
     )
   );
   const trippedMotors = telemetry?.tanks.flatMap(t => t.motors).filter(m => m.is_tripped).length ?? 0;

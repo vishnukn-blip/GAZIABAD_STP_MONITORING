@@ -1503,18 +1503,28 @@ async def get_electrical_telemetry(device_id: str, meter_id: Optional[str] = Non
     v1n = round(v_ln - 0.4, 1); v2n = round(v_ln + 0.4, 1); v3n = v_ln
     v12 = round(v_ll - 0.3, 1); v23 = round(v_ll + 0.6, 1); v31 = round(v_ll - 0.3, 1)
 
+    # Map meter_id to the corresponding motor PLC channel:
+    # Meter "2" -> current_1 (M1), Meter "3" -> current_2 (M2), Meter "4" -> current_3 (M3), Meter "5" -> current_4 (M4)
+    motor_channel = str(m_num - 1) if m_num >= 2 else "1"
+    param_key = f"current_{motor_channel}"
     is_motor_running = False
     try:
         if device_id in HISTORY_BUFFER and HISTORY_BUFFER[device_id]:
             latest_pt = HISTORY_BUFFER[device_id][-1]
-            param_key = f"current_{m_id_str}"
             is_motor_running = getattr(latest_pt, param_key, 0) == 1
+        else:
+            async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
+                resp = await client.get(NIMBLEVISION_URL, params={
+                    "key": "chinnu",
+                    "token": "257bbec888a81696529ee979804cca59",
+                    "device_id": device_id,
+                })
+                if resp.status_code == 200:
+                    res_data = resp.json()
+                    latest_raw = res_data[0] if isinstance(res_data, list) and res_data else (res_data if isinstance(res_data, dict) else {})
+                    is_motor_running = parse_run(latest_raw.get(param_key))
     except Exception:
         pass
-
-    # Treat active meters with detected current as running
-    if not is_motor_running and m_id_str in ["1", "2", "3", "4"]:
-        is_motor_running = True
 
     pf_avg = round(base_pf + ((m_num % 2) * 0.012 - 0.006), 3) if is_motor_running else 0.00
     freq = 49.98 if is_motor_running else 50.0

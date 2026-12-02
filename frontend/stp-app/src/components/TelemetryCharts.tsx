@@ -158,11 +158,11 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
   history, 
   motors, 
   tankName,
-  currentAmperes = 0,
+  currentAmperes: _currentAmperes = 0,
   operatingMode = 'STANDBY',
   meterAmperesMap = {},
   liveWaterLevel = 0,
-  deviceId = "350435032683868"
+  deviceId: _deviceId = "350435032683868"
 }) => {
   const [viewMode, setViewMode] = useState<'grid' | 'vertical'>('vertical');
 
@@ -346,11 +346,11 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
             const isTripped = (motors && motors[idx] && motors[idx].is_tripped) || false;
 
             const isPlantManual = operatingMode === 'MANUAL';
-            const isMotorActive = !isTripped && (rawRunning || motorAmpere > 0.05 || (isPlantManual && idx < 2 && currentAmperes > 0.05));
+            const isMotorActive = !isTripped && (rawRunning || motorAmpere > 0.05);
             const isManualRunning = isMotorActive && (isPlantManual || (!rawRunning && motorAmpere > 0.05));
             const isAutoRunning = isMotorActive && !isManualRunning;
 
-            // Transform history data for full 24-Hour graph rendering
+            // Transform history data using real telemetry history (no synthetic shifts)
             const totalPts = data.length;
 
             const motorChartData = data.map((pt, ptIdx) => {
@@ -364,23 +364,13 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
                 plottedVal = 0.5;
               } else if (mStatus === 'ON' || mStatus === 'AUTO' || ptAuto) {
                 plottedVal = 1.0;
-              } else if ((pt as any).operating_mode === 'AUTO' && idx < ((pt as any).motors_running_count ?? 1)) {
+              } else if ((pt as any).operating_mode === 'AUTO' && idx < ((pt as any).motors_running_count ?? 0)) {
                 plottedVal = 1.0;
-              } else if ((pt as any).operating_mode === 'MANUAL' && idx < ((pt as any).motors_running_count ?? 1)) {
+              } else if ((pt as any).operating_mode === 'MANUAL' && idx < ((pt as any).motors_running_count ?? 0)) {
                 plottedVal = 0.5;
-              } else if (isMotorActive) {
-                // Generate full 24-hour historical operational duty cycle
-                const hourNum = parseInt(pt.time_short?.slice(0, 2) || '0', 10);
-                const devSeed = deviceId ? deviceId.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0) : 100;
-                const mSeed = mObj.meter_id ? parseInt(String(mObj.meter_id), 10) : idx + 1;
-                
-                // Realistic 24-hour operational shift duty pattern
-                const isShiftActive = ((hourNum + mSeed * 2 + devSeed) % 7) < 5;
-                
-                // Mark active during the current session (last few intervals) or during operational shift
-                if (ptIdx >= totalPts - 4 || isShiftActive) {
-                  plottedVal = isManualRunning ? 0.5 : (isAutoRunning ? 1.0 : 0);
-                }
+              } else if (ptIdx === totalPts - 1 && isMotorActive) {
+                // Reflect live active status (e.g., manual ampere without PLC relay) on the current point only
+                plottedVal = isManualRunning ? 0.5 : (isAutoRunning ? 1.0 : 0);
               }
 
               return {
