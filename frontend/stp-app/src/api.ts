@@ -204,7 +204,7 @@ export const getElectricalTelemetry = async (deviceId: string, meterId?: string)
     const { data } = await TelemetryAPI.get(url, { timeout: 8000 });
     if (data && data.has_data !== false) {
       const payload = data.data || data;
-      if (payload && (payload.v_ll || payload.total_kw)) {
+      if (payload && (payload.v_ll != null || payload.total_kw != null || payload.i_avg != null)) {
         return {
           status: data.status || "success",
           timestamp: data.timestamp || payload.timestamp || new Date().toISOString(),
@@ -237,13 +237,6 @@ export const getElectricalTelemetry = async (deviceId: string, meterId?: string)
 };
 
 export const getElectricalMeters = async (deviceId: string): Promise<any> => {
-  try {
-    const { data } = await TelemetryAPI.get(`/api/telemetry/electrical/${deviceId}/meters`, { timeout: 3500 });
-    if (data && data.meters && data.meters.length > 0) {
-      return data.meters;
-    }
-  } catch {}
-  
   const plantMetersMap: Record<string, string[]> = {
     "350435032683868": ["2", "3", "4"],
     "350435032680674": ["2", "3"],
@@ -251,7 +244,19 @@ export const getElectricalMeters = async (deviceId: string): Promise<any> => {
     "350435032681912": ["2", "3"],
     "98203928": ["1"]
   };
-  return plantMetersMap[deviceId] || ["2", "3"];
+  const defaults = plantMetersMap[deviceId];
+
+  try {
+    const { data } = await TelemetryAPI.get(`/api/telemetry/electrical/${deviceId}/meters`, { timeout: 3500 });
+    if (data && data.meters && data.meters.length > 0) {
+      if (defaults) {
+        return Array.from(new Set([...defaults, ...data.meters.map(String)]));
+      }
+      return data.meters;
+    }
+  } catch {}
+  
+  return defaults || ["2", "3"];
 };
 
 export const getTariffConfig = async (deviceId: string) => {

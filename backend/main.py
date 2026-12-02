@@ -1205,10 +1205,13 @@ async def receive_electrical_telemetry(
         conn.commit()
         conn.close()
 
-        # Invalidate cache so GET queries reflect immediately
+        # Invalidate caches so GET queries reflect immediately
         c_key = f"elec_{target_device}_{target_meter}"
         if c_key in PROXY_CACHE:
             del PROXY_CACHE[c_key]
+        m_cache_key = f"meters_{target_device}"
+        if m_cache_key in PROXY_CACHE:
+            del PROXY_CACHE[m_cache_key]
 
         return {
             "status": "success", 
@@ -1678,6 +1681,9 @@ async def get_device_electrical_meters(device_id: str):
         if now_ts - c_time < 30.0:
             return c_val
 
+    default_meters = list(PLANT_DEFAULT_METERS.get(device_id, ["2", "3"]))
+    merged_meters = list(default_meters) if device_id in PLANT_DEFAULT_METERS else []
+
     if os.path.exists(DB_PATH):
         try:
             conn = sqlite3.connect(DB_PATH)
@@ -1687,16 +1693,15 @@ async def get_device_electrical_meters(device_id: str):
             m_rows = cursor.fetchall()
             conn.close()
             if m_rows:
-                m_list = [str(r[0]) for r in m_rows if r[0]]
-                if m_list:
-                    res_m = {"status": "success", "device_id": device_id, "meters": m_list}
-                    PROXY_CACHE[cache_key] = (res_m, now_ts)
-                    return res_m
+                for r in m_rows:
+                    m_str = str(r[0]) if r[0] else ""
+                    if m_str and m_str not in merged_meters:
+                        merged_meters.append(m_str)
         except Exception:
             pass
 
-    default_meters = PLANT_DEFAULT_METERS.get(device_id, ["2", "3"])
-    res_def = {"status": "success", "device_id": device_id, "meters": default_meters}
+    final_meters = merged_meters if merged_meters else default_meters
+    res_def = {"status": "success", "device_id": device_id, "meters": final_meters}
     PROXY_CACHE[cache_key] = (res_def, now_ts)
     return res_def
 

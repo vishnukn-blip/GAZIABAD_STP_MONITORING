@@ -212,10 +212,13 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
       setSelectedMeter(activeMeter);
     }
 
-    // Async background check for additional meters list (non-blocking)
+    // Async background check for additional meters list (merge so configured meters are never dropped)
     getElectricalMeters(deviceId).then(metersList => {
-      if (metersList && metersList.length > 0 && JSON.stringify(metersList) !== JSON.stringify(validMeters)) {
-        setAvailableMeters(metersList);
+      if (metersList && metersList.length > 0) {
+        const merged = Array.from(new Set([...validMeters, ...metersList.map(String)]));
+        if (JSON.stringify(merged) !== JSON.stringify(validMeters)) {
+          setAvailableMeters(merged);
+        }
       }
     }).catch(() => {});
 
@@ -305,6 +308,9 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
           formattedFull = clean;
           setLastUpdated(formattedFull);
         }
+      } else {
+        setDataAtTime('--:--:--');
+        setLastUpdated('Offline / No Data');
       }
 
       // Persist to local storage for instant zero-latency loading on next device switch
@@ -353,7 +359,7 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
           setTelemetry(cached.telemetry);
           if (cached.allMetersTelemetry) setAllMetersTelemetry(cached.allMetersTelemetry);
           if (cached.availableMeters && cached.availableMeters.length > 0) {
-            setAvailableMeters(cached.availableMeters);
+            setAvailableMeters(Array.from(new Set([...validMeters, ...cached.availableMeters.map(String)])));
           }
           if (cached.lastUpdated) setLastUpdated(cached.lastUpdated);
           if (cached.dataAtTime) setDataAtTime(cached.dataAtTime);
