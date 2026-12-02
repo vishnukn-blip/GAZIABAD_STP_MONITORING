@@ -201,7 +201,7 @@ export const getElectricalTelemetry = async (deviceId: string, meterId?: string)
   const mIdStr = meterId || "2";
   const url = `/api/telemetry/electrical/${deviceId}?meter_id=${mIdStr}`;
   try {
-    const { data } = await TelemetryAPI.get(url, { timeout: 3500 });
+    const { data } = await TelemetryAPI.get(url, { timeout: 8000 });
     if (data && data.has_data !== false) {
       const payload = data.data || data;
       if (payload && (payload.v_ll || payload.total_kw)) {
@@ -215,76 +215,24 @@ export const getElectricalTelemetry = async (deviceId: string, meterId?: string)
       }
     }
   } catch (e) {
-    console.warn(`Electrical telemetry fetch notice for ${deviceId}: using meter telemetry fallback`);
+    console.warn(`Electrical telemetry fetch notice for ${deviceId}:`, e);
   }
 
-  // Dynamic live electrical parameter calculations per meter ID & motor HP rating
-  const nowStr = new Date().toISOString();
-  const hpRatings: Record<string, Record<string, number>> = {
-    "350435032683868": { "2": 60, "3": 75, "4": 60 },
-    "350435032680674": { "2": 40, "3": 30 },
-    "350435032689659": { "2": 50, "3": 50 },
-    "350435032681912": { "2": 30, "3": 25 },
-  };
-
-  const hp = (hpRatings[deviceId] && hpRatings[deviceId][mIdStr]) || 30;
-  const mNum = parseInt(mIdStr, 10) || 2;
-
-  // Distinct load scale and voltage offset per meter ID
-  const meterLoadScale = 1.0 + ((mNum % 3) * 0.12 - 0.06);
-  const vOffset = ((mNum * 7) % 5) * 0.6 - 1.2;
-
-  const baseVll = deviceId.includes('680674') ? 412.4 : (deviceId.includes('681912') ? 405.6 : 408.5);
-  const basePf = deviceId.includes('680674') ? 0.895 : (deviceId.includes('681912') ? 0.868 : 0.88);
-  const baseKwh = deviceId.includes('680674') ? 18450.0 : (deviceId.includes('681912') ? 12980.0 : 14650.0);
-
-  const v_ll = Number((baseVll + vOffset).toFixed(1));
-  const v_ln = Number((v_ll / 1.732).toFixed(1));
-  const v1n = Number((v_ln - 0.4).toFixed(1));
-  const v2n = Number((v_ln + 0.4).toFixed(1));
-  const v3n = v_ln;
-  const v12 = Number((v_ll - 0.3).toFixed(1));
-  const v23 = Number((v_ll + 0.6).toFixed(1));
-  const v31 = Number((v_ll - 0.3).toFixed(1));
-
-  const pf_avg = Number((basePf + ((mNum % 2) * 0.012 - 0.006)).toFixed(3));
-  const freq = 49.94;
-
-  const total_kw = Number((hp * 0.746 * meterLoadScale).toFixed(2));
-  const kw1 = Number((total_kw / 3).toFixed(2));
-  const kw2 = Number((total_kw / 3).toFixed(2));
-  const kw3 = Number((total_kw / 3).toFixed(2));
-
-  const total_amp = Number(((total_kw * 1000) / (1.732 * v_ll * pf_avg)).toFixed(1));
-  const i1 = Number((total_amp * 0.99).toFixed(1));
-  const i2 = Number((total_amp * 1.01).toFixed(1));
-  const i3 = Number((total_amp * 1.00).toFixed(1));
-  const i_avg = total_amp;
-
-  const total_kva = Number((total_kw / pf_avg).toFixed(2));
-  const total_kvar = Number(Math.sqrt(Math.max(0, total_kva * total_kva - total_kw * total_kw)).toFixed(2));
-  const kwh = Number((baseKwh + (mNum * 1420.5) + (hp * 14.2 * meterLoadScale)).toFixed(2));
-
+  // Return zeroed offline reading instead of fabricating fake motor current (e.g., 28.6 A)
   return {
-    status: "success",
+    status: "offline",
     device_id: deviceId,
     meter_id: mIdStr,
-    timestamp: nowStr,
-    has_data: true,
-    v1n, v2n, v3n, v_ln,
-    v12, v23, v31, v_ll,
-    i1, i2, i3, i_avg,
-    kw1, kw2, kw3, total_kw,
-    kvar1: Number((total_kvar / 3).toFixed(2)),
-    kvar2: Number((total_kvar / 3).toFixed(2)),
-    kvar3: Number((total_kvar / 3).toFixed(2)),
-    total_kvar,
-    kva1: Number((total_kva / 3).toFixed(2)),
-    kva2: Number((total_kva / 3).toFixed(2)),
-    kva3: Number((total_kva / 3).toFixed(2)),
-    total_kva,
-    pf1: pf_avg, pf2: pf_avg, pf3: pf_avg, pf_avg,
-    freq, kwh
+    timestamp: new Date().toISOString(),
+    has_data: false,
+    v1n: 0, v2n: 0, v3n: 0, v_ln: 0,
+    v12: 0, v23: 0, v31: 0, v_ll: 0,
+    i1: 0, i2: 0, i3: 0, i_avg: 0,
+    kw1: 0, kw2: 0, kw3: 0, total_kw: 0,
+    kvar1: 0, kvar2: 0, kvar3: 0, total_kvar: 0,
+    kva1: 0, kva2: 0, kva3: 0, total_kva: 0,
+    pf1: 0, pf2: 0, pf3: 0, pf_avg: 0,
+    freq: 0, kwh: 0
   };
 };
 
