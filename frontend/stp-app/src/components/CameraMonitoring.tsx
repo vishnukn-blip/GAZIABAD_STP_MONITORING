@@ -133,15 +133,15 @@ export const CameraMonitoring: React.FC<CameraMonitoringProps> = ({ isWaterQuali
     }
   };
 
-  // EC2 Camera Hosts: UTL (13.200.3.124) vs WABAG (13.206.207.146)
+  // EC2 Camera Hosts: prefer same-origin '/api/5grouter/*' (proxied to STP backend), fallback to port 5002
   const UTL_HOST = 'http://13.200.3.124:5002';
   const WABAG_HOST = 'http://13.206.207.146:5002';
 
   const targetHost = isWaterQualityUser ? UTL_HOST : WABAG_HOST;
-  const [activeApiBase, setActiveApiBase] = useState<string>(targetHost);
+  const [activeApiBase, setActiveApiBase] = useState<string>('');
 
   useEffect(() => {
-    setActiveApiBase(isWaterQualityUser ? UTL_HOST : WABAG_HOST);
+    setActiveApiBase('');
   }, [isWaterQualityUser]);
 
   const cameraNames: Record<string, { title: string; folder: string; path: string; deviceSubfolder: string }> = {
@@ -187,40 +187,33 @@ export const CameraMonitoring: React.FC<CameraMonitoringProps> = ({ isWaterQuali
     return subfolderOnly;
   };
 
-  // Robust fetch with automatic host fallback so images NEVER fail to load
+  // Robust fetch using same-origin backend proxy first, with short direct-host fallback
   const fetchRemoteImageList = async (sourceKey: string) => {
     setLoadingList(true);
     setFetchError(null);
 
     let responseData: string[] | null = null;
-    let successfulHost = activeApiBase;
+    let successfulHost = '';
+    let hadApiResponse = false;
 
-    // 1. Try active working host first
-    try {
-      const res = await fetch(`${activeApiBase}/api/5grouter/list?source=${sourceKey}`, {
-        signal: AbortSignal.timeout(10000)
-      });
-      if (res.ok) {
-        responseData = await res.json();
-        successfulHost = activeApiBase;
-      }
-    } catch (e) {
-      // Proceed to alternate host
-    }
-
-    // 2. Try alternate host if active host failed
-    if (!responseData || responseData.length === 0) {
-      const altHost = activeApiBase === UTL_HOST ? WABAG_HOST : UTL_HOST;
+    const candidateHosts = ['', targetHost, targetHost === UTL_HOST ? WABAG_HOST : UTL_HOST];
+    for (const host of candidateHosts) {
       try {
-        const res = await fetch(`${altHost}/api/5grouter/list?source=${sourceKey}`, {
-          signal: AbortSignal.timeout(10000)
+        const timeoutMs = host === '' ? 8000 : 3000;
+        const res = await fetch(`${host}/api/5grouter/list?source=${sourceKey}`, {
+          signal: AbortSignal.timeout(timeoutMs)
         });
         if (res.ok) {
-          responseData = await res.json();
-          successfulHost = altHost;
+          hadApiResponse = true;
+          const parsed = await res.json();
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            responseData = parsed;
+            successfulHost = host;
+            break;
+          }
         }
-      } catch (e: any) {
-        console.error('All AWS host attempts failed:', e);
+      } catch (e) {
+        // Proceed to next candidate host
       }
     }
 
@@ -247,7 +240,11 @@ export const CameraMonitoring: React.FC<CameraMonitoringProps> = ({ isWaterQuali
       setImageList(sortedLatestFirst);
       setActiveSnapshotIdx(0);
     } else {
-      setFetchError('Unable to connect to AWS Image API Service');
+      setFetchError(
+        hadApiResponse
+          ? 'No camera snapshot images found on AWS server'
+          : 'Unable to connect to AWS Image API Service'
+      );
       setImageList([]);
       setRawAllImages([]);
     }
@@ -429,7 +426,7 @@ export const CameraMonitoring: React.FC<CameraMonitoringProps> = ({ isWaterQuali
             CAMERA MONITORING
           </h1>
           <p style={{ fontSize: '13px', color: '#64748B', margin: '2px 0 0 0' }}>
-            Live Remote Feed via AWS Image Service (Host: <code>{activeApiBase.replace('http://', '').replace(':5002', '')}</code>)
+            Live Remote Feed via AWS Image Service (Host: <code>{(activeApiBase || window.location.hostname).replace('http://', '').replace(':5002', '')}</code>)
           </p>
         </div>
 

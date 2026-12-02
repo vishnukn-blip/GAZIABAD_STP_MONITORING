@@ -14,8 +14,9 @@ import time
 import json
 import sqlite3
 import httpx
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from datetime import datetime, timedelta
 import random
@@ -189,6 +190,83 @@ async def get_camera_snapshots(device_id: Optional[str] = Query(None)):
             }
         ]
     }
+
+
+CAMERA_SOURCE_DIRS = {
+    "5grouter": os.environ.get("CAM1_DIR", "/home/routeruser/5grouter_images"),
+    "cam2": os.environ.get("CAM2_DIR", "/home/routeruser/cam2images"),
+}
+CAMERA_UPSTREAM_HOSTS = [
+    "http://host.docker.internal:5002",
+    "http://13.200.3.124:5002",
+]
+CAMERA_IMAGE_EXTS = (".jpg", ".jpeg", ".png")
+
+
+def _get_camera_base_dir(source: str) -> str:
+    return CAMERA_SOURCE_DIRS.get(source, CAMERA_SOURCE_DIRS["5grouter"])
+
+
+def _resolve_camera_file(source: str, rel_path: str) -> Optional[str]:
+    base_dir = os.path.realpath(_get_camera_base_dir(source))
+    clean_rel = rel_path.lstrip("/\\")
+    candidate = os.path.realpath(os.path.join(base_dir, clean_rel))
+    if candidate.startswith(base_dir + os.sep) and os.path.isfile(candidate):
+        return candidate
+    return None
+
+
+@app.get("/api/5grouter/list")
+async def list_camera_images(source: str = Query("5grouter")):
+    """List camera snapshots from mounted host folders, falling back to port 5002 upstream if present."""
+    base_dir = _get_camera_base_dir(source)
+    if os.path.isdir(base_dir):
+        image_paths: list[str] = []
+        for root, _, files in os.walk(base_dir):
+            for fname in files:
+                if fname.lower().endswith(CAMERA_IMAGE_EXTS):
+                    full_path = os.path.join(root, fname)
+                    rel = os.path.relpath(full_path, base_dir).replace("\\", "/")
+                    image_paths.append(rel)
+        if image_paths:
+            image_paths.sort(reverse=True)
+            return image_paths
+
+    for host in CAMERA_UPSTREAM_HOSTS:
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                resp = await client.get(f"{host}/api/5grouter/list", params={"source": source})
+                if resp.status_code == 200:
+                    data = resp.json()
+                    if isinstance(data, list) and data:
+                        return data
+        except Exception:
+            continue
+
+    return []
+
+
+@app.get("/api/5grouter/view/{rel_path:path}")
+async def view_camera_image(rel_path: str, source: str = Query("5grouter")):
+    """Serve a camera snapshot from mounted host folders, falling back to port 5002 upstream if present."""
+    local_file = _resolve_camera_file(source, rel_path)
+    if local_file:
+        return FileResponse(local_file)
+
+    clean_rel = rel_path.lstrip("/")
+    for host in CAMERA_UPSTREAM_HOSTS:
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.get(f"{host}/api/5grouter/view/{clean_rel}", params={"source": source})
+                if resp.status_code == 200:
+                    return Response(
+                        content=resp.content,
+                        media_type=resp.headers.get("content-type", "image/jpeg"),
+                    )
+        except Exception:
+            continue
+
+    raise HTTPException(status_code=404, detail="Camera snapshot not found")
 
 
 def find_latest_active_record(records: list) -> dict:

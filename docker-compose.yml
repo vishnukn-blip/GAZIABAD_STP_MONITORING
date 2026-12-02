@@ -10,6 +10,8 @@ services:
       - "8002:8001"
     volumes:
       - ./backend_data:/app/data
+      - /home/routeruser/5grouter_images:/home/routeruser/5grouter_images:ro
+      - /home/routeruser/cam2images:/home/routeruser/cam2images:ro
     restart: always
     environment:
       - PORT=8001
