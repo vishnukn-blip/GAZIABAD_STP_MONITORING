@@ -548,29 +548,81 @@ async def get_telemetry(
                 "350435032681912": ["M1_30_HP", "M2_30_HP"]
             }
             m_list = m_map.get(target_device_id, ["M1_40_HP", "M2_30_HP"])
-            num_m = len(m_list)
-            
+            meter_ids_for_dev = PLANT_DEFAULT_METERS.get(target_device_id, ["2", "3"])
+            elec_by_meter: dict[str, dict] = {}
+            try:
+                c.execute(
+                    "SELECT meter_id, payload_json FROM electrical_telemetry WHERE device_id = ?",
+                    (target_device_id,),
+                )
+                for m_row_id, m_row_json in c.fetchall():
+                    if m_row_json:
+                        try:
+                            elec_by_meter[str(m_row_id)] = json.loads(m_row_json)
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+
             live_m_statuses = {}
-            for tank in tanks_out:
-                for mot in tank.motors:
-                    live_m_statuses[mot.motor_name] = "TRIP" if mot.is_tripped else ("ON" if mot.is_running else "OFF")
-            
+            has_auto_run = False
+            has_trip_alarm = False
+            has_manual_run = False
             live_mfms = []
-            all_off = all(st == "OFF" for st in live_m_statuses.values())
-            v_val = 408.0
-            i_val = 0.0 if all_off else 28.0
-            kw_val = 0.0 if all_off else 19.5
-            kwh_val = 14650.0
-            for m_i in range(num_m):
+
+            tank_motors = tanks_out[0].motors if tanks_out else []
+            for m_i, m_name in enumerate(m_list):
+                mot = tank_motors[m_i] if m_i < len(tank_motors) else None
+                m_id_str = meter_ids_for_dev[m_i] if m_i < len(meter_ids_for_dev) else str(m_i + 2)
+                e_data = elec_by_meter.get(m_id_str, {})
+                m_vll = round(float(e_data.get("v_ll") or 0.0), 1)
+                m_vln = round(float(e_data.get("v_ln") or 0.0), 1)
+                m_iavg = round(float(e_data.get("i_avg") or e_data.get("i1") or 0.0), 2)
+                m_kw = round(float(e_data.get("total_kw") or 0.0), 2)
+                m_kwh = round(float(e_data.get("kwh") or 0.0), 2)
+                m_pf = round(float(e_data.get("pf_avg") or 0.0), 3)
+                m_freq = round(float(e_data.get("freq") or 0.0), 2)
+
+                is_t = bool(mot and mot.is_tripped)
+                is_a = bool(mot and mot.is_running and not is_t)
+                is_man = bool(not is_t and not is_a and m_iavg > 0.05)
+
+                if is_t:
+                    has_trip_alarm = True
+                    live_m_statuses[m_name] = "TRIP"
+                elif is_a:
+                    has_auto_run = True
+                    live_m_statuses[m_name] = "ON"
+                elif is_man:
+                    has_manual_run = True
+                    live_m_statuses[m_name] = "ON"
+                else:
+                    live_m_statuses[m_name] = "OFF"
+
                 live_mfms.append({
-                    "meter_id": str(m_i + 2),
-                    "motor_name": m_list[m_i],
-                    "v_ll": round(v_val + random.uniform(-1.0, 1.0), 1),
-                    "i_avg": round(i_val * (0.6 if m_i == 0 else 0.4), 1),
-                    "total_kw": round(kw_val * (0.6 if m_i == 0 else 0.4), 2),
-                    "kwh": round(kwh_val * (0.6 if m_i == 0 else 0.4), 2),
-                    "pf_avg": 0.95
+                    "meter_id": m_id_str,
+                    "motor_name": m_name,
+                    "v_ln": m_vln,
+                    "v_ll": m_vll,
+                    "i_avg": m_iavg,
+                    "total_kw": m_kw,
+                    "kwh": m_kwh,
+                    "pf_avg": m_pf,
+                    "freq": m_freq,
                 })
+
+            op_mode_live = "TRIP" if has_trip_alarm else ("AUTO" if has_auto_run else ("MANUAL" if has_manual_run else "STANDBY"))
+            nonzero_vll = [m["v_ll"] for m in live_mfms if m["v_ll"] > 0]
+            nonzero_vln = [m["v_ln"] for m in live_mfms if m["v_ln"] > 0]
+            nonzero_pf = [m["pf_avg"] for m in live_mfms if m["pf_avg"] > 0]
+            nonzero_freq = [m["freq"] for m in live_mfms if m["freq"] > 0]
+            plant_vll = round(sum(nonzero_vll) / len(nonzero_vll), 1) if nonzero_vll else 0.0
+            plant_vln = round(sum(nonzero_vln) / len(nonzero_vln), 1) if nonzero_vln else 0.0
+            plant_i = round(sum(m["i_avg"] for m in live_mfms), 2)
+            plant_kw = round(sum(m["total_kw"] for m in live_mfms), 2)
+            plant_kwh = round(sum(m["kwh"] for m in live_mfms), 2)
+            plant_pf = round(sum(nonzero_pf) / len(nonzero_pf), 3) if nonzero_pf else 0.0
+            plant_freq = round(sum(nonzero_freq) / len(nonzero_freq), 2) if nonzero_freq else 0.0
 
             c.execute("""
                 INSERT INTO telemetry_postings (
@@ -584,10 +636,10 @@ async def get_telemetry(
                 water_level_pct,
                 round((water_level_pct / 100.0) * 10.2, 2),
                 round((water_level_pct / 100.0) * 8000000.0, 0),
-                233.0, 408.0, 28.0, 19.5, 14650.0, 0.95, 50.0,
+                plant_vln, plant_vll, plant_i, plant_kw, plant_kwh, plant_pf, plant_freq,
                 sum(1 for v in live_m_statuses.values() if v == "ON"),
                 sum(1 for v in live_m_statuses.values() if v == "TRIP"),
-                "AUTO",
+                op_mode_live,
                 json.dumps({"motor_statuses": live_m_statuses, "mfm_meters": live_mfms})
             ))
             conn.commit()
@@ -967,9 +1019,7 @@ def init_persistent_db():
             except Exception:
                 cursor.execute("UPDATE config_store SET json_data = ? WHERE key = 'users'", (json.dumps(DEFAULT_CENTRAL_USERS),))
 
-        # Always re-seed telemetry_postings on startup to ensure historical log includes current time
-        cursor.execute("DELETE FROM telemetry_postings")
-        seed_historical_postings(cursor)
+        # Preserve real historical telemetry_postings across restarts (do not wipe or seed synthetic rows)
 
         conn.commit()
         conn.close()
@@ -2089,17 +2139,6 @@ async def get_telemetry_reports(
         query += " ORDER BY timestamp DESC LIMIT 1000"
         cursor.execute(query, params)
         rows = cursor.fetchall()
-
-        # Fallback if no records match criteria
-        if not rows and device_id and device_id.lower() != "all":
-            cursor.execute("""
-                SELECT id, device_id, timestamp, water_level_pct, water_depth_m, current_volume_l,
-                       v_ln, v_ll, i_avg, total_kw, kwh, pf_avg, freq,
-                       motors_running_count, motors_tripped_count, operating_mode, raw_json
-                FROM telemetry_postings
-                ORDER BY timestamp DESC LIMIT 500
-            """)
-            rows = cursor.fetchall()
 
         postings = []
         levels = []
