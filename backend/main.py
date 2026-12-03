@@ -58,6 +58,68 @@ def get_local_now() -> datetime:
     return datetime.utcnow() + timedelta(hours=5, minutes=30)
 
 
+def _ensure_motor_run_state_table(cursor: sqlite3.Cursor) -> None:
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS motor_run_state (
+            device_id TEXT,
+            motor_key TEXT,
+            is_running INTEGER DEFAULT 0,
+            auto_on INTEGER DEFAULT 0,
+            manual_on INTEGER DEFAULT 0,
+            run_started_at TEXT,
+            updated_at TEXT,
+            PRIMARY KEY (device_id, motor_key)
+        )
+    """)
+
+
+def _update_motor_run_state(
+    cursor: sqlite3.Cursor,
+    device_id: str,
+    motor_key: str,
+    auto_on: Optional[bool] = None,
+    manual_on: Optional[bool] = None,
+    fallback_started_at: Optional[str] = None,
+) -> Optional[str]:
+    """Persist exact OFF->ON start timestamp and clear it on ON->OFF so continuous runtime survives restarts and >8h runs."""
+    _ensure_motor_run_state_table(cursor)
+    cursor.execute(
+        "SELECT is_running, auto_on, manual_on, run_started_at FROM motor_run_state WHERE device_id = ? AND motor_key = ?",
+        (device_id, motor_key),
+    )
+    row = cursor.fetchone()
+    prev_running = bool(row[0]) if row else False
+    curr_auto = bool(row[1]) if row else False
+    curr_manual = bool(row[2]) if row else False
+    curr_started = row[3] if row else None
+
+    if auto_on is not None:
+        curr_auto = bool(auto_on)
+    if manual_on is not None:
+        curr_manual = bool(manual_on)
+
+    now_running = curr_auto or curr_manual
+    ist_now_str = get_local_now().strftime("%Y-%m-%d %H:%M:%S")
+
+    if now_running:
+        if prev_running and curr_started:
+            new_started = curr_started
+        else:
+            new_started = fallback_started_at or ist_now_str
+    else:
+        new_started = None
+
+    cursor.execute(
+        """
+        INSERT OR REPLACE INTO motor_run_state
+            (device_id, motor_key, is_running, auto_on, manual_on, run_started_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (device_id, motor_key, 1 if now_running else 0, 1 if curr_auto else 0, 1 if curr_manual else 0, new_started, ist_now_str),
+    )
+    return new_started
+
+
 
 def parse_run(val: Optional[str]) -> bool:
     """Motor runs if value >= 1"""
@@ -124,6 +186,7 @@ class TelemetryResponse(BaseModel):
     tanks: list[TankTelemetry] = []
     raw_params: dict = {}
     history: list[TelemetryHistoryPoint] = []
+    motor_run_started_at: dict[str, str] = {}
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
@@ -608,6 +671,64 @@ async def get_telemetry(
         pass
 
     # Step 4: Return
+    motor_run_started_at: dict[str, str] = {}
+    try:
+        conn_rs = sqlite3.connect(DB_PATH)
+        cur_rs = conn_rs.cursor()
+        live_manual_by_key: dict[str, bool] = {}
+        try:
+            meter_offset_rs = 1 if "98203928" in str(target_device_id) else 2
+            cur_rs.execute(
+                "SELECT meter_id, payload_json, updated_at FROM electrical_telemetry WHERE device_id = ?",
+                (target_device_id,),
+            )
+            now_utc_rs = datetime.utcnow()
+            for m_id_rs, p_json_rs, upd_rs in cur_rs.fetchall():
+                try:
+                    p_d_rs = json.loads(p_json_rs) if p_json_rs else {}
+                    i_rs = float(p_d_rs.get("i_avg") or p_d_rs.get("i1") or 0.0)
+                    dt_u_rs = datetime.strptime(str(upd_rs).split(".")[0].replace("Z", ""), "%Y-%m-%dT%H:%M:%S")
+                    if (now_utc_rs - dt_u_rs).total_seconds() <= 900:
+                        m_num_rs = int(m_id_rs) if str(m_id_rs).isdigit() else 2
+                        idx_rs = max(0, m_num_rs - meter_offset_rs)
+                        rk_rs = "low_pressure" if idx_rs == 4 else f"current_{idx_rs + 1}"
+                        live_manual_by_key[rk_rs] = i_rs > 0.05
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        for tank in tanks_out:
+            for mot in tank.motors:
+                rk = mot.run_param_key
+                auto_flag = bool(mot.is_running and not mot.is_tripped)
+                manual_flag = bool(live_manual_by_key.get(rk, False) and not mot.is_tripped)
+                fallback_ts = None
+                if (auto_flag or manual_flag) and buf:
+                    idx_b = len(buf) - 1
+                    while idx_b >= 0:
+                        pt_b = buf[idx_b]
+                        st_b = pt_b.motor_statuses.get(rk, "OFF")
+                        if st_b in ("AUTO", "MANUAL") or getattr(pt_b, rk, 0) >= 1:
+                            fallback_ts = pt_b.timestamp
+                            idx_b -= 1
+                        else:
+                            break
+                started = _update_motor_run_state(
+                    cur_rs,
+                    target_device_id,
+                    rk,
+                    auto_on=auto_flag,
+                    manual_on=manual_flag if rk in live_manual_by_key else None,
+                    fallback_started_at=fallback_ts,
+                )
+                if started:
+                    motor_run_started_at[rk] = started
+        conn_rs.commit()
+        conn_rs.close()
+    except Exception:
+        pass
+
     relevant_raw = {k: v for k, v in raw.items() if k in RUN_KEYS | TRIP_KEYS | {"water_level", "timestamp", "device_id"}}
     res_tel = TelemetryResponse(
         device_id=target_device_id,
@@ -616,6 +737,7 @@ async def get_telemetry(
         tanks=tanks_out,
         raw_params=relevant_raw,
         history=buf,
+        motor_run_started_at=motor_run_started_at,
     )
     PROXY_CACHE[cache_key] = (res_tel, now_ts)
     return res_tel
@@ -1310,6 +1432,10 @@ async def receive_electrical_telemetry(
                     "INSERT INTO electrical_history (device_id, meter_id, i_avg, recorded_at) VALUES (?, ?, ?, ?)",
                     (target_device, target_meter, i_hist, ist_str)
                 )
+            m_num_i = int(target_meter) if str(target_meter).isdigit() else 2
+            m_chan_i = "1" if "98203928" in target_device else (str(m_num_i - 1) if m_num_i >= 2 else "1")
+            m_key_i = "low_pressure" if m_chan_i == "5" else f"current_{m_chan_i}"
+            _update_motor_run_state(cursor, target_device, m_key_i, manual_on=(i_hist > 0.05))
         except Exception:
             pass
         conn.commit()

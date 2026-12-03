@@ -82,6 +82,7 @@ export interface TelemetryResponse {
   tanks: TankTelemetry[];
   raw_params: Record<string, string>;
   history?: TelemetryHistoryPoint[];
+  motor_run_started_at?: Record<string, string>;
 }
 
 export interface AuthState {

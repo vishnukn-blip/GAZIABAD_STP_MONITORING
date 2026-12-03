@@ -20,6 +20,7 @@ interface TelemetryChartsProps {
   meterAmperesMap?: Record<string, number>;
   liveWaterLevel?: number;
   deviceId?: string;
+  motorRunStartedAt?: Record<string, string>;
 }
 
 const MotorIcon = ({ color = '#059669', size = 18 }: { color?: string; size?: number }) => (
@@ -162,7 +163,8 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
   operatingMode = 'STANDBY',
   meterAmperesMap = {},
   liveWaterLevel = 0,
-  deviceId = "350435032683868"
+  deviceId = "350435032683868",
+  motorRunStartedAt = {}
 }) => {
   const [viewMode, setViewMode] = useState<'grid' | 'vertical'>('vertical');
 
@@ -379,49 +381,57 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
               };
             });
 
-            // 1. Calculate Exact Current Continuous Running Duration via Timestamp Delta
+            // 1. Calculate Exact Current Continuous Running Duration via persistent backend run_started_at (fallback to history walk)
             let continuousRunFormatted = '0m';
-            if (isMotorActive && motorChartData.length > 0) {
-              let startIdx = motorChartData.length - 1;
-              while (startIdx > 0 && motorChartData[startIdx - 1].chartValue > 0) {
-                startIdx--;
-              }
-
-              const startPt = motorChartData[startIdx];
-              const latestPt = motorChartData[motorChartData.length - 1];
-
-              let diffMins = 0;
-
-              if (startPt?.timestamp) {
-                const clean = startPt.timestamp.replace(' ', 'T');
-                const sDate = new Date(clean);
+            if (isMotorActive) {
+              let diffMins = -1;
+              const backendStartedAt = motorRunStartedAt?.[m.key];
+              if (backendStartedAt) {
+                const sDate = new Date(backendStartedAt.replace(' ', 'T'));
                 if (!isNaN(sDate.getTime())) {
-                  const now = new Date();
-                  const ms = Math.max(0, now.getTime() - sDate.getTime());
-                  diffMins = Math.round(ms / (1000 * 60));
+                  diffMins = Math.max(0, Math.round((Date.now() - sDate.getTime()) / (1000 * 60)));
                 }
               }
 
-              // Fallback to time_short delta if timestamp full string is missing
-              if (diffMins <= 0 && startPt?.time_short && latestPt?.time_short) {
-                const [sH, sM] = startPt.time_short.split(':').map(Number);
-                const [lH, lM] = latestPt.time_short.split(':').map(Number);
-                if (!isNaN(sH) && !isNaN(sM) && !isNaN(lH) && !isNaN(lM)) {
-                  let delta = (lH * 60 + lM) - (sH * 60 + sM);
-                  if (delta < 0) delta += 24 * 60;
-                  diffMins = delta;
+              if (diffMins < 0 && motorChartData.length > 0) {
+                let startIdx = motorChartData.length - 1;
+                while (startIdx > 0 && motorChartData[startIdx - 1].chartValue > 0) {
+                  startIdx--;
+                }
+
+                const startPt = motorChartData[startIdx];
+                const latestPt = motorChartData[motorChartData.length - 1];
+                diffMins = 0;
+
+                if (startPt?.timestamp) {
+                  const clean = startPt.timestamp.replace(' ', 'T');
+                  const sDate = new Date(clean);
+                  if (!isNaN(sDate.getTime())) {
+                    const now = new Date();
+                    const ms = Math.max(0, now.getTime() - sDate.getTime());
+                    diffMins = Math.round(ms / (1000 * 60));
+                  }
+                }
+
+                // Fallback to time_short delta if timestamp full string is missing
+                if (diffMins <= 0 && startPt?.time_short && latestPt?.time_short) {
+                  const [sH, sM] = startPt.time_short.split(':').map(Number);
+                  const [lH, lM] = latestPt.time_short.split(':').map(Number);
+                  if (!isNaN(sH) && !isNaN(sM) && !isNaN(lH) && !isNaN(lM)) {
+                    let delta = (lH * 60 + lM) - (sH * 60 + sM);
+                    if (delta < 0) delta += 24 * 60;
+                    diffMins = delta;
+                  }
+                }
+
+                // If still 0 but actively running, calculate by 5-minute interval count
+                if (diffMins <= 0) {
+                  const ptsCount = motorChartData.length - startIdx;
+                  diffMins = Math.max(10, ptsCount * 5);
                 }
               }
 
-              // If still 0 but actively running, calculate by 5-minute interval count
-              if (diffMins <= 0) {
-                const ptsCount = motorChartData.length - startIdx;
-                diffMins = Math.max(10, ptsCount * 5);
-              }
-
-              // Cap to maximum 24 hours for safety
-              diffMins = Math.min(diffMins, 24 * 60);
-
+              diffMins = Math.max(0, diffMins);
               const hrs = Math.floor(diffMins / 60);
               const mins = diffMins % 60;
               if (hrs > 0 && mins > 0) continuousRunFormatted = `${hrs}h ${mins}m`;

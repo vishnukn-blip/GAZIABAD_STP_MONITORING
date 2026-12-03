@@ -1559,6 +1559,7 @@ const DashboardPage: React.FC = () => {
                     operatingMode={deviceStatusMap[selectedDeviceId]?.operatingMode || 'STANDBY'}
                     meterAmperesMap={deviceStatusMap[selectedDeviceId]?.meterAmperesMap || {}}
                     liveWaterLevel={telemetry?.tanks[0]?.water_level_percent ?? 0}
+                    motorRunStartedAt={telemetry?.motor_run_started_at || {}}
                   />
                 </>
               )}
