@@ -274,7 +274,7 @@ const TankCard: React.FC<TankCardProps> = ({ tankLayout, telemetry, index, onSel
           const ms = telemetry?.motors.find(m => m.run_param_key === motor.run_param_key) || telemetry?.motors[mi];
           const motorDisplayName = motor.name || (motor as any).motor_name || `Motor ${mi + 1}`;
           const isTripped = ms?.is_tripped ?? false;
-          const mId = String(mi + (deviceId === '350435032689659' || deviceId === '98203928' ? 1 : 2));
+          const mId = String(mi + (deviceId === '98203928' ? 1 : 2));
           const motorAmp = selectedStatus?.meterAmperesMap?.[mId] ?? 0;
           const isPlantManual = selectedStatus?.operatingMode === 'MANUAL';
           const isRawRunning = ms?.is_running === true;
@@ -408,8 +408,8 @@ const buildDeviceLayoutFromLocal = (devId: string, customDevs?: any[], customTan
     { name: 'MOTOR_B_2', motor_name: 'M2_30_HP', tank: 'TANK_B', run_param_key: 'current_2', trip_param_key: 'voltage_5', display_order: 2 },
 
     // TANK_C (STP PLANT C)
-    { name: 'MOTOR_C_1', motor_name: 'M1_50_HP', tank: 'TANK_C', run_param_key: 'current_1', trip_param_key: 'voltage_4', display_order: 1 },
-    { name: 'MOTOR_C_2', motor_name: 'M2_50_HP', tank: 'TANK_C', run_param_key: 'current_2', trip_param_key: 'voltage_5', display_order: 2 },
+    { name: 'MOTOR_C_1', motor_name: 'M1_40_HP', tank: 'TANK_C', run_param_key: 'current_1', trip_param_key: 'voltage_4', display_order: 1 },
+    { name: 'MOTOR_C_2', motor_name: 'M2_30_HP', tank: 'TANK_C', run_param_key: 'current_2', trip_param_key: 'voltage_5', display_order: 2 },
 
     // TANK_D (STP PLANT D)
     { name: 'MOTOR_D_1', motor_name: 'M1_30_HP', tank: 'TANK_D', run_param_key: 'current_1', trip_param_key: 'voltage_4', display_order: 1 },
@@ -564,7 +564,7 @@ const DashboardPage: React.FC = () => {
       const m_map: Record<string, string[]> = {
         "350435032683868": ["M1_60_HP", "M2_75_HP", "M3_60_HP"],
         "350435032680674": ["M1_40_HP", "M2_30_HP"],
-        "350435032689659": ["M1_50_HP", "M2_50_HP"],
+        "350435032689659": ["M1_40_HP", "M2_30_HP"],
         "350435032681912": ["M1_30_HP", "M2_30_HP"]
       };
       const m_list = m_map[devId] || ["M1_40_HP", "M2_30_HP"];
@@ -630,7 +630,7 @@ const DashboardPage: React.FC = () => {
     const trip = motors.filter((m: any) => m.is_tripped).length;
     const manualActiveMotors = Object.values(meterAmperesMap).filter((amp: any) => amp > 0.05).length;
 
-    const meterOffset = (data?.device_id === '350435032689659' || data?.device_id === '98203928') ? 1 : 2;
+    const meterOffset = data?.device_id === '98203928' ? 1 : 2;
     const totalActiveMotors = motors.length > 0
       ? motors.filter((m: any, idx: number) => {
           if (m.is_tripped) return false;

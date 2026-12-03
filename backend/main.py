@@ -433,7 +433,7 @@ async def get_telemetry(
         m_map = {
             "350435032683868": ["M1_60_HP", "M2_75_HP", "M3_60_HP"],
             "350435032680674": ["M1_40_HP", "M2_30_HP"],
-            "350435032689659": ["M1_50_HP", "M2_50_HP"],
+            "350435032689659": ["M1_40_HP", "M2_30_HP"],
             "350435032681912": ["M1_30_HP", "M2_30_HP"]
         }
         m_list = m_map.get(target_device_id, ["M1_40_HP", "M2_30_HP"])
@@ -479,7 +479,7 @@ async def get_telemetry(
             m_map = {
                 "350435032683868": ["M1_60_HP", "M2_75_HP", "M3_60_HP"],
                 "350435032680674": ["M1_40_HP", "M2_30_HP"],
-                "350435032689659": ["M1_50_HP", "M2_50_HP"],
+                "350435032689659": ["M1_40_HP", "M2_30_HP"],
                 "350435032681912": ["M1_30_HP", "M2_30_HP"]
             }
             m_list = m_map.get(target_device_id, ["M1_40_HP", "M2_30_HP"])
@@ -619,8 +619,8 @@ DEFAULT_CENTRAL_MOTORS = [
     {"name": "MOTOR_A_5", "motor_name": "M5", "tank": "TANK_A", "run_param_key": "low_pressure", "trip_param_key": "voltage_8", "display_order": 5},
     {"name": "MOTOR_B_1", "motor_name": "M1_40_HP", "tank": "TANK_B", "run_param_key": "current_1", "trip_param_key": "voltage_4", "display_order": 1},
     {"name": "MOTOR_B_2", "motor_name": "M2_30_HP", "tank": "TANK_B", "run_param_key": "current_2", "trip_param_key": "voltage_5", "display_order": 2},
-    {"name": "MOTOR_C_1", "motor_name": "M1_50_HP", "tank": "TANK_C", "run_param_key": "current_1", "trip_param_key": "voltage_4", "display_order": 1},
-    {"name": "MOTOR_C_2", "motor_name": "M2_50_HP", "tank": "TANK_C", "run_param_key": "current_2", "trip_param_key": "voltage_5", "display_order": 2},
+    {"name": "MOTOR_C_1", "motor_name": "M1_40_HP", "tank": "TANK_C", "run_param_key": "current_1", "trip_param_key": "voltage_4", "display_order": 1},
+    {"name": "MOTOR_C_2", "motor_name": "M2_30_HP", "tank": "TANK_C", "run_param_key": "current_2", "trip_param_key": "voltage_5", "display_order": 2},
     {"name": "MOTOR_D_1", "motor_name": "M1_30_HP", "tank": "TANK_D", "run_param_key": "current_1", "trip_param_key": "voltage_4", "display_order": 1},
     {"name": "MOTOR_D_2", "motor_name": "M2_30_HP", "tank": "TANK_D", "run_param_key": "current_2", "trip_param_key": "voltage_5", "display_order": 2}
 ]
@@ -781,7 +781,7 @@ def seed_historical_postings(cursor):
         motor_names_map = {
             "350435032683868": ["M1_60_HP", "M2_75_HP", "M3_60_HP", "M4", "M5"],
             "350435032680674": ["M1_40_HP", "M2_30_HP", "M3", "M4", "M5"],
-            "350435032689659": ["M1_50_HP", "M2_50_HP", "M3_30_HP", "M4", "M5"],
+            "350435032689659": ["M1_40_HP", "M2_30_HP", "M3_30_HP", "M4", "M5"],
             "350435032681912": ["M1_30_HP", "M2_30_HP", "M3", "M4", "M5"]
         }
         
@@ -1492,12 +1492,9 @@ async def get_electrical_telemetry(device_id: str, meter_id: Optional[str] = Non
         if now_ts - c_time < 30.0:
             return c_val
 
-    m_id_str = str(meter_id or "1")
-    m_num = int(m_id_str) if m_id_str.isdigit() else 1
-    if "350435032689659" in str(device_id):
-        motor_channel = str(m_num)
-    else:
-        motor_channel = str(m_num - 1) if m_num >= 2 else "1"
+    m_id_str = str(meter_id or "2")
+    m_num = int(m_id_str) if m_id_str.isdigit() else 2
+    motor_channel = str(m_num - 1) if m_num >= 2 else "1"
     param_key = f"current_{motor_channel}"
 
     if "98203928" in str(device_id):
@@ -1606,7 +1603,7 @@ async def get_electrical_telemetry(device_id: str, meter_id: Optional[str] = Non
     hp_ratings = {
         "350435032683868": {"1": 60, "2": 60, "3": 75, "4": 60, "5": 40},
         "350435032680674": {"1": 40, "2": 40, "3": 30, "4": 30, "5": 30},
-        "350435032689659": {"1": 50, "2": 50, "3": 50, "4": 30, "5": 30},
+        "350435032689659": {"1": 40, "2": 40, "3": 30, "4": 30, "5": 30},
         "350435032681912": {"1": 30, "2": 30, "3": 30, "4": 25, "5": 20},
     }
     plant_hp_map = hp_ratings.get(device_id, {})
@@ -1692,7 +1689,7 @@ PLANT_DEFAULT_METERS = {
     "350435032683868": ["2", "3", "4"],
     "350435032680674": ["2", "3"],
     "350435032681912": ["2", "3"],
-    "350435032689659": ["1", "2"],
+    "350435032689659": ["2", "3"],
     "98203928": ["1"]
 }
 
@@ -1700,6 +1697,8 @@ PLANT_DEFAULT_METERS = {
 async def get_device_electrical_meters(device_id: str):
     if "98203928" in device_id:
         return {"status": "success", "device_id": device_id, "meters": ["1"]}
+    if "350435032689659" in device_id:
+        return {"status": "success", "device_id": device_id, "meters": ["2", "3"]}
 
     cache_key = f"meters_{device_id}"
     now_ts = time.time()
@@ -1877,7 +1876,7 @@ async def get_telemetry_reports(
         motor_names_map = {
             "350435032683868": ["M1_60_HP", "M2_75_HP", "M3_60_HP", "M4", "M5"],
             "350435032680674": ["M1_40_HP", "M2_30_HP", "M3", "M4", "M5"],
-            "350435032689659": ["M1_50_HP", "M2_50_HP", "M3_30_HP", "M4", "M5"],
+            "350435032689659": ["M1_40_HP", "M2_30_HP", "M3_30_HP", "M4", "M5"],
             "350435032681912": ["M1_30_HP", "M2_30_HP", "M3", "M4", "M5"]
         }
 

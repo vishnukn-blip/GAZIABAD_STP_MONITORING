@@ -240,7 +240,7 @@ export const getElectricalMeters = async (deviceId: string): Promise<any> => {
   const plantMetersMap: Record<string, string[]> = {
     "350435032683868": ["2", "3", "4"],
     "350435032680674": ["2", "3"],
-    "350435032689659": ["1", "2"],
+    "350435032689659": ["2", "3"],
     "350435032681912": ["2", "3"],
     "98203928": ["1"]
   };
