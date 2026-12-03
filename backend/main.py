@@ -648,7 +648,10 @@ async def get_telemetry(
                     statuses[rk] = "AUTO"
                     has_auto = True
                 elif pt_dt is not None:
-                    m_id = str(idx_k + meter_offset)
+                    if "350435032681912" in str(target_device_id) and idx_k in (0, 1):
+                        m_id = "3" if idx_k == 0 else "2"
+                    else:
+                        m_id = str(idx_k + meter_offset)
                     samples = hist_samples.get(m_id, [])
                     # Find closest MFM reading within +-12 minutes of this telemetry point
                     best_dt = None
@@ -690,7 +693,10 @@ async def get_telemetry(
                     dt_u_rs = datetime.strptime(str(upd_rs).split(".")[0].replace("Z", ""), "%Y-%m-%dT%H:%M:%S")
                     if (now_utc_rs - dt_u_rs).total_seconds() <= 900:
                         m_num_rs = int(m_id_rs) if str(m_id_rs).isdigit() else 2
-                        idx_rs = max(0, m_num_rs - meter_offset_rs)
+                        if "350435032681912" in str(target_device_id) and m_num_rs in (2, 3):
+                            idx_rs = 0 if m_num_rs == 3 else 1
+                        else:
+                            idx_rs = max(0, m_num_rs - meter_offset_rs)
                         rk_rs = "low_pressure" if idx_rs == 4 else f"current_{idx_rs + 1}"
                         live_manual_by_key[rk_rs] = i_rs > 0.05
                 except Exception:
@@ -1433,7 +1439,10 @@ async def receive_electrical_telemetry(
                     (target_device, target_meter, i_hist, ist_str)
                 )
             m_num_i = int(target_meter) if str(target_meter).isdigit() else 2
-            m_chan_i = "1" if "98203928" in target_device else (str(m_num_i - 1) if m_num_i >= 2 else "1")
+            if "350435032681912" in target_device and m_num_i in (2, 3):
+                m_chan_i = "1" if m_num_i == 3 else "2"
+            else:
+                m_chan_i = "1" if "98203928" in target_device else (str(m_num_i - 1) if m_num_i >= 2 else "1")
             m_key_i = "low_pressure" if m_chan_i == "5" else f"current_{m_chan_i}"
             _update_motor_run_state(cursor, target_device, m_key_i, manual_on=(i_hist > 0.05))
         except Exception:
@@ -1722,7 +1731,10 @@ async def get_electrical_telemetry(device_id: str, meter_id: Optional[str] = Non
 
     m_id_str = str(meter_id or "2")
     m_num = int(m_id_str) if m_id_str.isdigit() else 2
-    motor_channel = str(m_num - 1) if m_num >= 2 else "1"
+    if "350435032681912" in str(device_id) and m_num in (2, 3):
+        motor_channel = "1" if m_num == 3 else "2"
+    else:
+        motor_channel = str(m_num - 1) if m_num >= 2 else "1"
     param_key = f"current_{motor_channel}"
 
     if "98203928" in str(device_id):
@@ -1916,7 +1928,7 @@ async def get_electrical_telemetry(device_id: str, meter_id: Optional[str] = Non
 PLANT_DEFAULT_METERS = {
     "350435032683868": ["2", "3", "4"],
     "350435032680674": ["2", "3"],
-    "350435032681912": ["2", "3"],
+    "350435032681912": ["3", "2"],
     "350435032689659": ["2", "3"],
     "98203928": ["1"]
 }

@@ -241,7 +241,7 @@ export const getElectricalMeters = async (deviceId: string): Promise<any> => {
     "350435032683868": ["2", "3", "4"],
     "350435032680674": ["2", "3"],
     "350435032689659": ["2", "3"],
-    "350435032681912": ["2", "3"],
+    "350435032681912": ["3", "2"],
     "98203928": ["1"]
   };
   const defaults = plantMetersMap[deviceId];

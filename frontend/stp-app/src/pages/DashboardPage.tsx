@@ -274,7 +274,9 @@ const TankCard: React.FC<TankCardProps> = ({ tankLayout, telemetry, index, onSel
           const ms = telemetry?.motors.find(m => m.run_param_key === motor.run_param_key) || telemetry?.motors[mi];
           const motorDisplayName = motor.name || (motor as any).motor_name || `Motor ${mi + 1}`;
           const isTripped = ms?.is_tripped ?? false;
-          const mId = String(mi + (deviceId === '98203928' ? 1 : 2));
+          const mId = deviceId === '350435032681912'
+            ? (mi === 0 ? '3' : mi === 1 ? '2' : String(mi + 2))
+            : String(mi + (deviceId === '98203928' ? 1 : 2));
           const motorAmp = selectedStatus?.meterAmperesMap?.[mId] ?? 0;
           const isPlantManual = selectedStatus?.operatingMode === 'MANUAL';
           const isRawRunning = ms?.is_running === true;
@@ -634,7 +636,9 @@ const DashboardPage: React.FC = () => {
     const totalActiveMotors = motors.length > 0
       ? motors.filter((m: any, idx: number) => {
           if (m.is_tripped) return false;
-          const mId = String(idx + meterOffset);
+          const mId = data?.device_id === '350435032681912'
+            ? (idx === 0 ? '3' : idx === 1 ? '2' : String(idx + 2))
+            : String(idx + meterOffset);
           const amp = meterAmperesMap[mId] ?? (idx === 0 ? (meterAmperesMap['1'] ?? 0) : 0);
           return Boolean(m.is_running) || amp > 0.05;
         }).length

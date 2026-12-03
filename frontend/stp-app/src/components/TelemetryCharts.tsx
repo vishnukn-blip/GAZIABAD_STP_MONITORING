@@ -339,7 +339,9 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
             if (mObj.meter_id && meterAmperesMap[String(mObj.meter_id)] !== undefined) {
               motorAmpere = meterAmperesMap[String(mObj.meter_id)];
             } else {
-              const primaryMeterId = String(idx + (deviceId === '98203928' ? 1 : 2));
+              const primaryMeterId = deviceId === '350435032681912'
+                ? (idx === 0 ? '3' : idx === 1 ? '2' : String(idx + 2))
+                : String(idx + (deviceId === '98203928' ? 1 : 2));
               motorAmpere = meterAmperesMap[primaryMeterId] ?? 0;
             }
 
