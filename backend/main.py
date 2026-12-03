@@ -113,6 +113,8 @@ class TelemetryHistoryPoint(BaseModel):
     current_3: int
     current_4: int
     low_pressure: int
+    motor_statuses: dict[str, str] = {}
+    operating_mode: str = "STANDBY"
 
 
 class TelemetryResponse(BaseModel):
@@ -529,6 +531,81 @@ async def get_telemetry(
         conn.close()
     except Exception as err:
         print(f"Live posting log error: {err}")
+
+    # Enrich history points with live/historical MFM manual run status
+    try:
+        meter_offset = 1 if "98203928" in str(target_device_id) else 2
+        run_keys = ["current_1", "current_2", "current_3", "current_4", "low_pressure"]
+        hist_samples: dict[str, list[tuple[datetime, float]]] = {}
+        if os.path.exists(DB_PATH):
+            conn_h = sqlite3.connect(DB_PATH)
+            cur_h = conn_h.cursor()
+            cutoff_str = (get_local_now() - timedelta(hours=25)).strftime("%Y-%m-%d %H:%M:%S")
+            try:
+                cur_h.execute(
+                    "SELECT meter_id, i_avg, recorded_at FROM electrical_history WHERE device_id = ? AND recorded_at >= ?",
+                    (target_device_id, cutoff_str)
+                )
+                for m_id, i_v, rec_at in cur_h.fetchall():
+                    try:
+                        dt_h = datetime.strptime(str(rec_at).split(".")[0], "%Y-%m-%d %H:%M:%S")
+                        hist_samples.setdefault(str(m_id), []).append((dt_h, float(i_v or 0.0)))
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            try:
+                cur_h.execute(
+                    "SELECT meter_id, payload_json, updated_at FROM electrical_telemetry WHERE device_id = ?",
+                    (target_device_id,)
+                )
+                for m_id, p_json, upd_at in cur_h.fetchall():
+                    try:
+                        p_d = json.loads(p_json) if p_json else {}
+                        i_v = float(p_d.get("i_avg") or p_d.get("i1") or 0.0)
+                        dt_u = datetime.strptime(str(upd_at).split(".")[0].replace("Z", ""), "%Y-%m-%dT%H:%M:%S") + timedelta(hours=5, minutes=30)
+                        hist_samples.setdefault(str(m_id), []).append((dt_u, i_v))
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            conn_h.close()
+
+        for pt in buf:
+            pt_dt = None
+            try:
+                pt_dt = datetime.strptime(str(pt.timestamp).split(".")[0], "%Y-%m-%d %H:%M:%S")
+            except Exception:
+                pass
+            statuses: dict[str, str] = {}
+            has_auto = False
+            has_manual = False
+            for idx_k, rk in enumerate(run_keys):
+                if getattr(pt, rk, 0) >= 1:
+                    statuses[rk] = "AUTO"
+                    has_auto = True
+                elif pt_dt is not None:
+                    m_id = str(idx_k + meter_offset)
+                    samples = hist_samples.get(m_id, [])
+                    # Find closest MFM reading within +-12 minutes of this telemetry point
+                    best_dt = None
+                    best_i = 0.0
+                    for s_dt, s_i in samples:
+                        diff_s = abs((pt_dt - s_dt).total_seconds())
+                        if diff_s <= 720 and (best_dt is None or diff_s < best_dt):
+                            best_dt = diff_s
+                            best_i = s_i
+                    if best_dt is not None and best_i > 0.05:
+                        statuses[rk] = "MANUAL"
+                        has_manual = True
+                    else:
+                        statuses[rk] = "OFF"
+                else:
+                    statuses[rk] = "OFF"
+            pt.motor_statuses = statuses
+            pt.operating_mode = "AUTO" if has_auto else ("MANUAL" if has_manual else "STANDBY")
+    except Exception:
+        pass
 
     # Step 4: Return
     relevant_raw = {k: v for k, v in raw.items() if k in RUN_KEYS | TRIP_KEYS | {"water_level", "timestamp", "device_id"}}
@@ -1210,6 +1287,31 @@ async def receive_electrical_telemetry(
             "INSERT OR REPLACE INTO electrical_telemetry (device_id, meter_id, payload_json, updated_at) VALUES (?, ?, ?, ?)",
             (target_device, target_meter, json.dumps(data_dict), now_str)
         )
+        try:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS electrical_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    device_id TEXT,
+                    meter_id TEXT,
+                    i_avg REAL,
+                    recorded_at TEXT
+                )
+            """)
+            ist_now = get_local_now()
+            ist_str = ist_now.strftime("%Y-%m-%d %H:%M:%S")
+            ist_min = ist_now.strftime("%Y-%m-%d %H:%M")
+            i_hist = float(data_dict.get("i_avg") or data_dict.get("i1") or 0.0)
+            cursor.execute(
+                "SELECT COUNT(*) FROM electrical_history WHERE device_id = ? AND meter_id = ? AND recorded_at LIKE ?",
+                (target_device, target_meter, f"{ist_min}%")
+            )
+            if cursor.fetchone()[0] == 0:
+                cursor.execute(
+                    "INSERT INTO electrical_history (device_id, meter_id, i_avg, recorded_at) VALUES (?, ?, ?, ?)",
+                    (target_device, target_meter, i_hist, ist_str)
+                )
+        except Exception:
+            pass
         conn.commit()
         conn.close()
 
