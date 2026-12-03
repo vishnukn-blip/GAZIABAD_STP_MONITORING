@@ -34,6 +34,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
     const isWq = isWaterQualityUser || selectedDevice === '98203928';
     const cacheKey = `report_cache_${selectedDevice}_${period}`;
 
+    let hasCached = false;
     // For UTL, clear any local cached mock dataset so ONLY fresh dynamic DB telemetry is rendered
     if (isWq) {
       try {
@@ -47,13 +48,13 @@ export const ReportView: React.FC<ReportViewProps> = ({
           if (cached && cached.summary && cached.postings) {
             setReportData(cached);
             setLoading(false);
-            return;
+            hasCached = true;
           }
         }
       } catch {}
     }
 
-    setLoading(true);
+    if (!hasCached) setLoading(true);
 
     try {
       const res = await getReportData(selectedDevice, period, startDate || undefined, endDate || undefined);
