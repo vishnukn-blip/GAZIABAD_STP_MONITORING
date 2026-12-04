@@ -1721,6 +1721,19 @@ async def poll_nimble_db_loop():
             print("Poll loop error:", e)
         await asyncio.sleep(2.0)
 
+async def poll_stp_telemetry_postings_loop():
+    """Background 24/7 loop to log real telemetry_postings & motor_run_state every 60s even when no browser is open."""
+    await asyncio.sleep(5.0)
+    stp_devices = ["350435032683868", "350435032680674", "350435032689659", "350435032681912"]
+    while True:
+        for dev_id in stp_devices:
+            try:
+                await get_telemetry(device_id=dev_id)
+            except Exception as e:
+                print(f"Background STP telemetry log error ({dev_id}): {e}")
+        await asyncio.sleep(60.0)
+
+
 @app.on_event("startup")
 async def startup_event():
     """Establish DB connection at startup, then start background poll loop."""
@@ -1737,6 +1750,7 @@ async def startup_event():
     await loop.run_in_executor(_DB_THREAD_POOL, _threaded_poll)
     # Start background refresh loop
     asyncio.create_task(poll_nimble_db_loop())
+    asyncio.create_task(poll_stp_telemetry_postings_loop())
 
 def _is_elec_snapshot_stale(ts_str: Optional[str], max_age_seconds: int = 900) -> bool:
     """Return True if an ISO UTC timestamp string from electrical_telemetry is older than max_age_seconds."""
