@@ -1472,9 +1472,14 @@ async def receive_electrical_telemetry(
                     device_id TEXT,
                     meter_id TEXT,
                     i_avg REAL,
+                    payload_json TEXT,
                     recorded_at TEXT
                 )
             """)
+            cursor.execute("PRAGMA table_info(electrical_history)")
+            eh_cols = {col[1] for col in cursor.fetchall()}
+            if "payload_json" not in eh_cols:
+                cursor.execute("ALTER TABLE electrical_history ADD COLUMN payload_json TEXT")
             ist_now = get_local_now()
             ist_str = ist_now.strftime("%Y-%m-%d %H:%M:%S")
             ist_min = ist_now.strftime("%Y-%m-%d %H:%M")
@@ -1485,8 +1490,8 @@ async def receive_electrical_telemetry(
             )
             if cursor.fetchone()[0] == 0:
                 cursor.execute(
-                    "INSERT INTO electrical_history (device_id, meter_id, i_avg, recorded_at) VALUES (?, ?, ?, ?)",
-                    (target_device, target_meter, i_hist, ist_str)
+                    "INSERT INTO electrical_history (device_id, meter_id, i_avg, payload_json, recorded_at) VALUES (?, ?, ?, ?, ?)",
+                    (target_device, target_meter, i_hist, json.dumps(data_dict), ist_str)
                 )
             m_num_i = int(target_meter) if str(target_meter).isdigit() else 2
             if "350435032681912" in target_device and m_num_i in (2, 3):
