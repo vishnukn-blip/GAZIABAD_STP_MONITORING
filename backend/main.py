@@ -1729,8 +1729,24 @@ async def poll_nimble_db_loop():
 async def poll_stp_telemetry_postings_loop():
     """Background 24/7 loop to log real telemetry_postings & motor_run_state every 60s even when no browser is open."""
     await asyncio.sleep(5.0)
-    stp_devices = ["350435032683868", "350435032680674", "350435032689659", "350435032681912"]
+    default_devices = ["350435032683868", "350435032680674", "350435032689659", "350435032681912"]
     while True:
+        stp_devices = list(default_devices)
+        try:
+            if os.path.exists(DB_PATH):
+                conn_d = sqlite3.connect(DB_PATH)
+                cur_d = conn_d.cursor()
+                cur_d.execute("SELECT json_data FROM config_store WHERE key = 'devices'")
+                row_d = cur_d.fetchone()
+                conn_d.close()
+                if row_d and row_d[0]:
+                    for d in json.loads(row_d[0]):
+                        did = str(d.get("device_id") or "").strip()
+                        if did and did != "98203928" and d.get("is_active", 1) and did not in stp_devices:
+                            stp_devices.append(did)
+        except Exception:
+            pass
+
         for dev_id in stp_devices:
             try:
                 await get_telemetry(device_id=dev_id)
