@@ -1,0 +1,136 @@
+"""Standalone STP device inactivity email alert checker for cron."""
+
+import json
+import os
+import smtplib
+import sqlite3
+import ssl
+from datetime import datetime, timedelta
+from email.message import EmailMessage
+
+DEFAULT_DB_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "backend_data",
+    "stp_config.db",
+)
+DB_PATH = os.environ.get("STP_DB_PATH", DEFAULT_DB_PATH)
+STATE_FILE = os.environ.get("ALERT_STATE_FILE", "/tmp/stp_alert_state.json")
+THRESHOLD_MINUTES = int(os.environ.get("ALERT_THRESHOLD_MINUTES", "30"))
+
+SMTP_USER = os.environ.get("SMTP_USER", "")
+SMTP_PASS = os.environ.get("SMTP_APP_PASSWORD", "")
+RECIPIENTS = [
+    r.strip()
+    for r in os.environ.get(
+        "ALERT_RECIPIENTS", "vishnukn@nimblevision.io,ceo@nimblevision.io"
+    ).split(",")
+    if r.strip()
+]
+
+
+def ist_now() -> datetime:
+    """Return current IST timestamp matching database recorded_at values."""
+    return datetime.utcnow() + timedelta(hours=5, minutes=30)
+
+
+def load_state() -> dict:
+    """Load per-device alert state so repeated cron runs do not spam."""
+    if os.path.exists(STATE_FILE):
+        try:
+            with open(STATE_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {}
+
+
+def save_state(state: dict) -> None:
+    """Persist per-device alert state."""
+    with open(STATE_FILE, "w", encoding="utf-8") as f:
+        json.dump(state, f, indent=2)
+
+
+def send_mail(subject: str, body: str) -> None:
+    """Send alert email via Google SMTP (SSL port 465)."""
+    if not SMTP_USER or not SMTP_PASS:
+        raise RuntimeError("SMTP_USER and SMTP_APP_PASSWORD environment variables are required")
+
+    msg = EmailMessage()
+    msg["Subject"] = subject
+    msg["From"] = SMTP_USER
+    msg["To"] = ", ".join(RECIPIENTS)
+    msg.set_content(body)
+
+    ctx = ssl.create_default_context()
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ctx, timeout=20) as srv:
+        srv.login(SMTP_USER, SMTP_PASS)
+        srv.send_message(msg)
+
+
+def main() -> None:
+    """Check all active registered devices for stale electrical_history data."""
+    now = ist_now()
+    conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+    cur = conn.cursor()
+
+    cur.execute("SELECT json_data FROM config_store WHERE key = 'devices'")
+    row = cur.fetchone()
+    devices = json.loads(row[0]) if row and row[0] else []
+
+    state = load_state()
+    down_alerts = []
+    recovered_alerts = []
+
+    for d in devices:
+        if not d.get("is_active", 1):
+            continue
+        dev_id = str(d.get("device_id") or "").strip()
+        dev_name = d.get("device_name") or d.get("name") or dev_id
+        if not dev_id or dev_id == "98203928":
+            continue
+
+        cur.execute("SELECT MAX(recorded_at) FROM electrical_history WHERE device_id = ?", (dev_id,))
+        last_ts = (cur.fetchone() or [None])[0]
+
+        age_mins = None
+        if last_ts:
+            try:
+                last_dt = datetime.strptime(str(last_ts).split(".")[0], "%Y-%m-%d %H:%M:%S")
+                age_mins = round((now - last_dt).total_seconds() / 60.0, 1)
+            except Exception:
+                pass
+
+        is_stale = (age_mins is None) or (age_mins > THRESHOLD_MINUTES)
+        was_alerted = bool(state.get(dev_id, False))
+
+        if is_stale and not was_alerted:
+            age_label = f"{age_mins} min ago" if age_mins is not None else "no data"
+            down_alerts.append(f"- {dev_name} ({dev_id}): last data = {last_ts or 'NEVER'} ({age_label})")
+            state[dev_id] = True
+        elif not is_stale and was_alerted:
+            recovered_alerts.append(f"- {dev_name} ({dev_id}): resumed at {last_ts} ({age_mins} min ago)")
+            state[dev_id] = False
+
+    conn.close()
+
+    if down_alerts:
+        send_mail(
+            f"[STP ALERT] Device(s) not reporting for >{THRESHOLD_MINUTES} min",
+            f"Checked at {now.strftime('%Y-%m-%d %H:%M:%S')} IST (threshold: {THRESHOLD_MINUTES} min):\n\n"
+            + "\n".join(down_alerts),
+        )
+        print(f"[{now}] Sent DOWN alert for {len(down_alerts)} device(s)")
+
+    if recovered_alerts:
+        send_mail(
+            "[STP RECOVERED] Device(s) reporting again",
+            f"Checked at {now.strftime('%Y-%m-%d %H:%M:%S')} IST:\n\n"
+            + "\n".join(recovered_alerts),
+        )
+        print(f"[{now}] Sent RECOVERY alert for {len(recovered_alerts)} device(s)")
+
+    save_state(state)
+
+
+if __name__ == "__main__":
+    main()
