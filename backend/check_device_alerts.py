@@ -5,7 +5,7 @@ import os
 import smtplib
 import sqlite3
 import ssl
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 
 DEFAULT_DB_PATH = os.path.join(
@@ -15,7 +15,7 @@ DEFAULT_DB_PATH = os.path.join(
 )
 DB_PATH = os.environ.get("STP_DB_PATH", DEFAULT_DB_PATH)
 STATE_FILE = os.environ.get("ALERT_STATE_FILE", "/tmp/stp_alert_state.json")
-THRESHOLD_MINUTES = int(os.environ.get("ALERT_THRESHOLD_MINUTES", "30"))
+THRESHOLD_MINUTES = int(os.environ.get("ALERT_THRESHOLD_MINUTES", "10"))
 
 SMTP_USER = os.environ.get("SMTP_USER", "")
 SMTP_PASS = os.environ.get("SMTP_APP_PASSWORD", "")
@@ -30,7 +30,7 @@ RECIPIENTS = [
 
 def ist_now() -> datetime:
     """Return current IST timestamp matching database recorded_at values."""
-    return datetime.utcnow() + timedelta(hours=5, minutes=30)
+    return datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(hours=5, minutes=30)
 
 
 def load_state() -> dict:
@@ -70,7 +70,7 @@ def send_mail(subject: str, body: str) -> None:
 def main() -> None:
     """Check all active registered devices for stale electrical_history data."""
     now = ist_now()
-    conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True)
+    conn = sqlite3.connect(DB_PATH)
     cur = conn.cursor()
 
     cur.execute("SELECT json_data FROM config_store WHERE key = 'devices'")
