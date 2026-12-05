@@ -216,6 +216,13 @@ export const ReportView: React.FC<ReportViewProps> = ({
     });
   }
 
+  const DEFAULT_PLANT_MOTORS: Record<string, string[]> = {
+    '350435032683868': ['M1_60_HP', 'M2_75_HP', 'M3_60_HP'],
+    '350435032680674': ['M1_40_HP', 'M2_30_HP'],
+    '350435032689659': ['M1_40_HP', 'M2_30_HP'],
+    '350435032681912': ['M1_30_HP', 'M2_30_HP']
+  };
+
   const validPlantMotors = DEFAULT_PLANT_MOTORS[selectedDevice] || ['M1_40_HP', 'M2_30_HP', 'M3', 'M4', 'M5'];
   const currentMotorList: string[] = [];
   if (reportData?.summary?.motor_breakdown && reportData.summary.motor_breakdown.length > 0) {
@@ -226,7 +233,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
     });
   }
   if (currentMotorList.length === 0) {
-    validPlantMotors.forEach(m => currentMotorList.push(m));
+    validPlantMotors.forEach((m: string) => currentMotorList.push(m));
   }
 
   const isWq = Boolean(isWaterQualityUser || selectedDevice === '98203928' || summary?.is_water_quality);
