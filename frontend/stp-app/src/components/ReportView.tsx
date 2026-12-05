@@ -192,6 +192,8 @@ export const ReportView: React.FC<ReportViewProps> = ({
   };
 
   const summary = reportData?.summary;
+  const latestPosting = reportData?.postings?.[0];
+  const latestMfmReadings: any[] = latestPosting?.mfm_meters || [];
   const filteredPostings = reportData?.postings ? reportData.postings.filter((p: any) => {
     if (!searchQuery) return true;
     const q = searchQuery.toLowerCase();
@@ -697,7 +699,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
       )}
 
       {/* ─── MULTI-MFM METER ELECTRICAL PARAMETERS BREAKDOWN CARD (WABAG ONLY) ─ */}
-      {summary && !isWq && summary.mfm_breakdown && summary.mfm_breakdown.length > 0 && (
+      {summary && !isWq && latestMfmReadings.length > 0 && (
         <div style={{
           background: '#FFFFFF',
           border: '1px solid #CBD5E1',
@@ -709,11 +711,11 @@ export const ReportView: React.FC<ReportViewProps> = ({
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
             <Zap size={18} color="#9333EA" />
             <h4 style={{ fontSize: '13px', fontWeight: 800, color: '#0F172A', margin: 0, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-              Multi-MFM Electrical Parameters Breakdown ({summary.mfm_breakdown.length} Meters Active)
+              Latest Saved MFM Readings ({latestPosting.timestamp})
             </h4>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '14px' }}>
-            {summary.mfm_breakdown.map((m: any, idx: number) => (
+            {latestMfmReadings.map((m: any, idx: number) => (
               <div key={idx} style={{
                 background: 'linear-gradient(135deg, #FDF4FF 0%, #FAE8FF 100%)',
                 border: '1px solid #F5D0FE',
@@ -731,19 +733,19 @@ export const ReportView: React.FC<ReportViewProps> = ({
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', fontSize: '12px', marginTop: '6px' }}>
                   <div>
                     <span style={{ color: '#64748B', fontSize: '11px', display: 'block' }}>Voltage (LL)</span>
-                    <strong style={{ color: '#0F172A', fontSize: '14px' }}>{m.avg_voltage_v} V</strong>
+                    <strong style={{ color: '#0F172A', fontSize: '14px' }}>{m.v_ll ?? '—'} V</strong>
                   </div>
                   <div>
                     <span style={{ color: '#64748B', fontSize: '11px', display: 'block' }}>Current (Avg)</span>
-                    <strong style={{ color: '#0F172A', fontSize: '14px' }}>{m.avg_current_a} A</strong>
+                    <strong style={{ color: '#0F172A', fontSize: '14px' }}>{m.i_avg ?? '—'} A</strong>
                   </div>
                   <div>
                     <span style={{ color: '#64748B', fontSize: '11px', display: 'block' }}>Active Load</span>
-                    <strong style={{ color: '#9333EA', fontSize: '14px' }}>{m.avg_power_kw} kW</strong>
+                    <strong style={{ color: '#9333EA', fontSize: '14px' }}>{m.total_kw ?? '—'} kW</strong>
                   </div>
                   <div>
                     <span style={{ color: '#64748B', fontSize: '11px', display: 'block' }}>Total Energy</span>
-                    <strong style={{ color: '#7E22CE', fontSize: '14px' }}>{m.total_kwh_consumed?.toLocaleString()} kWh</strong>
+                    <strong style={{ color: '#7E22CE', fontSize: '14px' }}>{m.kwh != null ? `${m.kwh.toLocaleString()} kWh` : '—'}</strong>
                   </div>
                 </div>
               </div>
@@ -1014,7 +1016,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
                               {foundM ? `${foundM.total_kw} kW` : '-'}
                             </td>
                             <td style={{ padding: '8px 10px', textAlign: 'right', borderRight: '1px solid #CBD5E1', color: '#475569', fontWeight: 700 }}>
-                              {foundM ? `${foundM.kwh ? foundM.kwh.toLocaleString() : '-'} kWh` : '-'}
+                              {foundM && foundM.kwh != null ? `${foundM.kwh.toLocaleString()} kWh` : '-'}
                             </td>
                           </React.Fragment>
                         );
@@ -1022,16 +1024,16 @@ export const ReportView: React.FC<ReportViewProps> = ({
 
                       {/* Plant Total Load Columns */}
                       <td style={{ padding: '8px 10px', textAlign: 'right', borderRight: '1px solid #E2E8F0', color: '#1E293B', fontWeight: 600 }}>
-                        {p.v_ll ? `${p.v_ll} V` : '-'}
+                        {p.v_ll != null ? `${p.v_ll} V` : '-'}
                       </td>
                       <td style={{ padding: '8px 10px', textAlign: 'right', borderRight: '1px solid #E2E8F0', color: '#D97706', fontWeight: 700 }}>
-                        {p.i_avg ? `${p.i_avg} A` : '-'}
+                        {p.i_avg != null ? `${p.i_avg} A` : '-'}
                       </td>
                       <td style={{ padding: '8px 10px', textAlign: 'right', borderRight: '1px solid #E2E8F0', color: '#B45309', fontWeight: 900 }}>
                         {p.total_kw} kW
                       </td>
                       <td style={{ padding: '8px 10px', textAlign: 'right', borderRight: '1px solid #CBD5E1', color: '#0F172A', fontWeight: 800 }}>
-                        {p.kwh ? `${p.kwh.toLocaleString()} kWh` : '-'}
+                        {p.kwh != null ? `${p.kwh.toLocaleString()} kWh` : '-'}
                       </td>
 
                       {/* Individual Motor Status Columns */}

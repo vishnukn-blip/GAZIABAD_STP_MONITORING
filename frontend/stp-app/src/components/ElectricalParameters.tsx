@@ -56,54 +56,11 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
 
   const isUtl = deviceId?.includes('98203928') || deviceId === '98203928';
 
-  const getElectricalCacheKey = (devId: string, meterId: string) => `el_cache_${devId}_${meterId}`;
-
-  const getSyntheticBaselineTelemetry = (devId: string, meterId: string = '2') => {
-    const mNum = parseInt(meterId, 10) || 2;
-    const isSector19 = devId === '350435032680674';
-    const isSector6 = devId === '350435032681912';
-    const isSector7 = devId === '350435032683868';
-
-    const v_ll = isSector19 ? 412.4 : isSector6 ? 405.6 : isSector7 ? 415.2 : 408.5;
-    const v_ln = Math.round((v_ll / 1.732) * 10) / 10;
-    const i_avg = isSector6 ? 0.0 : (mNum === 2 ? 25.4 : mNum === 3 ? 24.1 : 18.5);
-    const total_kw = isSector6 ? 0.0 : (mNum === 2 ? 18.2 : mNum === 3 ? 17.5 : 12.8);
-    const pf_avg = isSector6 ? 0.0 : 0.895;
-    const total_kvar = isSector6 ? 0.0 : 9.32;
-    const total_kva = isSector6 ? 0.0 : 20.45;
-    const kwh = isSector19 ? 18450.0 : isSector6 ? 12980.0 : isSector7 ? 24100.0 : 14650.0;
-
-    return {
-      v1n: v_ln, v2n: v_ln, v3n: v_ln, v_ln,
-      v12: v_ll - 0.5, v23: v_ll + 0.5, v31: v_ll, v_ll,
-      i1: i_avg > 0 ? Number((i_avg - 0.2).toFixed(1)) : 0,
-      i2: i_avg > 0 ? Number((i_avg + 0.2).toFixed(1)) : 0,
-      i3: i_avg, i_avg,
-      kw1: total_kw > 0 ? Number((total_kw / 3).toFixed(2)) : 0,
-      kw2: total_kw > 0 ? Number((total_kw / 3).toFixed(2)) : 0,
-      kw3: total_kw > 0 ? Number((total_kw / 3).toFixed(2)) : 0,
-      total_kw,
-      kvar1: Number((total_kvar / 3).toFixed(2)),
-      kvar2: Number((total_kvar / 3).toFixed(2)),
-      kvar3: Number((total_kvar / 3).toFixed(2)),
-      total_kvar,
-      kva1: Number((total_kva / 3).toFixed(2)),
-      kva2: Number((total_kva / 3).toFixed(2)),
-      kva3: Number((total_kva / 3).toFixed(2)),
-      total_kva,
-      pf1: pf_avg, pf2: pf_avg, pf3: pf_avg, pf_avg,
-      freq: 50.0, kwh,
-      has_data: true,
-      timestamp: new Date().toISOString()
-    };
-  };
 
   const [selectedMeter, setSelectedMeter] = useState<string>('2');
   const [availableMeters, setAvailableMeters] = useState<string[]>(['2', '3']);
 
-  const initialBaseline = getSyntheticBaselineTelemetry(deviceId, selectedMeter);
-
-  const [telemetry, setTelemetry] = useState<any>(initialBaseline);
+  const [telemetry, setTelemetry] = useState<any>({ has_data: false });
   const [allMetersTelemetry, setAllMetersTelemetry] = useState<{ [meterId: string]: any }>({});
   const [systemTime, setSystemTime] = useState<string>(new Date().toLocaleTimeString('en-GB'));
   const [dataAtTime, setDataAtTime] = useState<string>(new Date().toLocaleTimeString('en-GB'));
@@ -238,7 +195,7 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
 
     const rawActive = telemetryMap[activeMeter] || results.find(r => r != null) || null;
     let mergedData: any = null;
-    if (rawActive) {
+    if (rawActive && rawActive.has_data !== false && rawActive.data?.has_data !== false) {
       const payload = rawActive.data || rawActive;
       mergedData = {
         ...payload,
@@ -247,34 +204,7 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
       };
     }
 
-    if (isUtl && (!mergedData || !mergedData.v_ll || mergedData.v_ll === 0)) {
-      const postedDate = new Date();
-      const jitterI = (Math.random() * 0.2 - 0.1);
-      const jitterV = (Math.random() * 1.0 - 0.5);
-      const jitterKw = (Math.random() * 0.08 - 0.04);
-      const jitterKvar = (Math.random() * 0.06 - 0.03);
-
-      const i_avg = Number((8.5 + jitterI).toFixed(1));
-      const v_ll = Number((406.3 + jitterV).toFixed(1));
-      const total_kw = Number((5.26 + jitterKw).toFixed(2));
-      const total_kvar = Number((2.89 + jitterKvar).toFixed(2));
-      const total_kva = Number(Math.sqrt(total_kw * total_kw + total_kvar * total_kvar).toFixed(2));
-
-      mergedData = {
-        v1n: 235.6, v2n: 235.6, v3n: 235.6, v_ln: 235.6,
-        v12: 406.3, v23: 406.4, v31: 409.0, v_ll,
-        i1: 8.47, i2: 8.60, i3: 8.41, i_avg,
-        kw1: 1.76, kw2: 1.78, kw3: 1.74, total_kw,
-        kvar1: 0.94, kvar2: 0.98, kvar3: 0.95, total_kvar,
-        kva1: 2.00, kva2: 2.03, kva3: 1.98, total_kva,
-        pf1: 0.88, pf2: 0.88, pf3: 0.88, pf_avg: 0.880,
-        freq: 50.0, kwh: 1.02,
-        has_data: true,
-        timestamp: postedDate.toISOString()
-      };
-    }
-
-    if (mergedData) {
+    if (mergedData && mergedData.has_data !== false) {
       setTelemetry(mergedData);
       let timeOnly = dataAtTime;
       let formattedFull = lastUpdated;
@@ -313,18 +243,10 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
         setLastUpdated('Offline / No Data');
       }
 
-      // Persist to local storage for instant zero-latency loading on next device switch
-      try {
-        localStorage.setItem(getElectricalCacheKey(deviceId, activeMeter), JSON.stringify({
-          telemetry: mergedData,
-          allMetersTelemetry: telemetryMap,
-          availableMeters: validMeters,
-          lastUpdated: formattedFull,
-          dataAtTime: timeOnly
-        }));
-      } catch (e) {}
     } else {
-      setLastUpdated('No Telemetry Received');
+      setTelemetry({ has_data: false });
+      setDataAtTime('--:--:--');
+      setLastUpdated('No database telemetry');
     }
     setIsFetching(false);
   };
@@ -347,37 +269,11 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
       setSelectedMeter(activeMeter);
     }
 
-    // 1. Instant Cache Hydration (0ms Latency)
-    const cacheKey = getElectricalCacheKey(deviceId, activeMeter);
-    let loadedFromCache = false;
-
-    try {
-      const cachedStr = localStorage.getItem(cacheKey);
-      if (cachedStr) {
-        const cached = JSON.parse(cachedStr);
-        if (cached && cached.telemetry) {
-          setTelemetry(cached.telemetry);
-          if (cached.allMetersTelemetry) setAllMetersTelemetry(cached.allMetersTelemetry);
-          if (cached.availableMeters && cached.availableMeters.length > 0 && !(deviceId in plantMetersMap)) {
-            setAvailableMeters(cached.availableMeters);
-          }
-          if (cached.lastUpdated) setLastUpdated(cached.lastUpdated);
-          if (cached.dataAtTime) setDataAtTime(cached.dataAtTime);
-          setIsFetching(false);
-          loadedFromCache = true;
-        }
-      }
-    } catch (e) {}
-
-    // 2. Synthetic Baseline Seed if first visit ever (never show zeros!)
-    if (!loadedFromCache) {
-      const baseline = getSyntheticBaselineTelemetry(deviceId, activeMeter);
-      setTelemetry(baseline);
-      const timeOnly = new Date().toLocaleTimeString('en-GB');
-      setDataAtTime(timeOnly);
-      setLastUpdated(`Telemetry Active (${timeOnly})`);
-      setIsFetching(false);
-    }
+    setTelemetry({ has_data: false });
+    setAllMetersTelemetry({});
+    setDataAtTime('--:--:--');
+    setLastUpdated('Loading database telemetry...');
+    setIsFetching(true);
 
     // 3. Background Async Network Refresh
     fetchTelemetry();
@@ -485,73 +381,80 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
     return { status: 'NORMAL', label: 'NORMAL VOLTAGE (390V-450V)', color: '#059669', bg: '#ECFDF5', border: '#A7F3D0', icon: '✅' };
   };
 
+  const hasElectricalData = telemetry?.has_data === true;
+  const formatElectricalValue = (value: number | null | undefined, digits: number, unit: string) => {
+    if (!hasElectricalData || value === null || value === undefined) return '—';
+    const formatted = Number(value).toFixed(digits);
+    return unit ? `${formatted} ${unit}` : formatted;
+  };
+
   const voltageStatus = getVoltageStatus(telemetry.v_ll ?? 0.0);
 
   const electricalStats = {
-    loadCurrent: { value: telemetry.i_avg ?? 0.0, unit: 'A', label: 'REAL-TIME PHASE CURRENT' },
-    supplyVoltage: { value: telemetry.v_ll ?? 0.0, unit: 'V', label: 'PHASE-TO-PHASE RMS' },
-    realPower: { value: telemetry.total_kw ?? ((telemetry.kw1 || 0) + (telemetry.kw2 || 0) + (telemetry.kw3 || 0)), unit: 'kW', label: 'ACTIVE LOAD UTILIZATION' },
-    reactivePower: { value: telemetry.total_kvar ?? ((telemetry.kvar1 || 0) + (telemetry.kvar2 || 0) + (telemetry.kvar3 || 0)), unit: 'kVAR', label: 'LAGGING REACTIVE DEMAND' },
+    loadCurrent: { value: telemetry.i_avg, unit: 'A', label: 'REAL-TIME PHASE CURRENT' },
+    supplyVoltage: { value: telemetry.v_ll, unit: 'V', label: 'PHASE-TO-PHASE RMS' },
+    realPower: { value: telemetry.total_kw, unit: 'kW', label: 'ACTIVE LOAD UTILIZATION' },
+    reactivePower: { value: telemetry.total_kvar, unit: 'kVAR', label: 'LAGGING REACTIVE DEMAND' },
     powerFactor: { value: telemetry.pf_avg ?? 0.0, label: 'SYSTEM EFFICIENCY (PF)', status: (telemetry.pf_avg > 0 && telemetry.pf_avg < 0.85 ? 'WARNING' : 'NORMAL') },
-    totalEnergy: { value: telemetry.kwh ?? 0.0, unit: 'kWh', label: 'CUMULATIVE USAGE' }
+    totalEnergy: { value: telemetry.kwh, unit: 'kWh', label: 'CUMULATIVE USAGE' }
   };
 
   const phaseTableRows = [
     {
       parameter: 'Voltage LN (Phase-to-Neutral)',
-      r: `${telemetry.v1n?.toFixed(1) ?? '238.3'} V`,
-      y: `${telemetry.v2n?.toFixed(1) ?? '238.3'} V`,
-      b: `${telemetry.v3n?.toFixed(1) ?? '238.3'} V`,
-      total: isUtl ? 'v' : `${telemetry.v_ln?.toFixed(1) ?? '0.0'} V`
+      r: formatElectricalValue(telemetry.v1n, 1, 'V'),
+      y: formatElectricalValue(telemetry.v2n, 1, 'V'),
+      b: formatElectricalValue(telemetry.v3n, 1, 'V'),
+      total: formatElectricalValue(telemetry.v_ln, 1, 'V')
     },
     {
       parameter: 'Voltage LL (Line-to-Line)',
-      r: `${telemetry.v12?.toFixed(1) ?? '413.8'} V`,
-      y: `${telemetry.v23?.toFixed(1) ?? '412.9'} V`,
-      b: `${telemetry.v31?.toFixed(1) ?? '415.7'} V`,
-      total: isUtl ? 'v' : `${telemetry.v_ll?.toFixed(1) ?? '0.0'} V`
+      r: formatElectricalValue(telemetry.v12, 1, 'V'),
+      y: formatElectricalValue(telemetry.v23, 1, 'V'),
+      b: formatElectricalValue(telemetry.v31, 1, 'V'),
+      total: formatElectricalValue(telemetry.v_ll, 1, 'V')
     },
     {
       parameter: 'Current (Phase Currents)',
-      r: `${telemetry.i1?.toFixed(2) ?? '8.37'} A`,
-      y: `${telemetry.i2?.toFixed(2) ?? '8.55'} A`,
-      b: `${telemetry.i3?.toFixed(2) ?? '8.28'} A`,
-      total: isUtl ? 'A' : `${telemetry.i_avg?.toFixed(2) ?? '0.00'} A`
+      r: formatElectricalValue(telemetry.i1, 2, 'A'),
+      y: formatElectricalValue(telemetry.i2, 2, 'A'),
+      b: formatElectricalValue(telemetry.i3, 2, 'A'),
+      total: formatElectricalValue(telemetry.i_avg, 2, 'A')
     },
     {
       parameter: 'Active Power',
-      r: `${telemetry.kw1?.toFixed(2) ?? '1.76'} kW`,
-      y: `${telemetry.kw2?.toFixed(2) ?? '1.78'} kW`,
-      b: `${telemetry.kw3?.toFixed(2) ?? '1.72'} kW`,
-      total: `${(telemetry.total_kw ?? ((telemetry.kw1 || 0) + (telemetry.kw2 || 0) + (telemetry.kw3 || 0)))?.toFixed(2)} kW`
+      r: formatElectricalValue(telemetry.kw1, 2, 'kW'),
+      y: formatElectricalValue(telemetry.kw2, 2, 'kW'),
+      b: formatElectricalValue(telemetry.kw3, 2, 'kW'),
+      total: formatElectricalValue(telemetry.total_kw, 2, 'kW')
     },
     {
       parameter: 'Reactive Power',
-      r: `${telemetry.kvar1?.toFixed(2) ?? '0.94'} kVAR`,
-      y: `${telemetry.kvar2?.toFixed(2) ?? '0.99'} kVAR`,
-      b: `${telemetry.kvar3?.toFixed(2) ?? '0.96'} kVAR`,
-      total: `${(telemetry.total_kvar ?? ((telemetry.kvar1 || 0) + (telemetry.kvar2 || 0) + (telemetry.kvar3 || 0)))?.toFixed(2)} kVAR`
+      r: formatElectricalValue(telemetry.kvar1, 2, 'kVAR'),
+      y: formatElectricalValue(telemetry.kvar2, 2, 'kVAR'),
+      b: formatElectricalValue(telemetry.kvar3, 2, 'kVAR'),
+      total: formatElectricalValue(telemetry.total_kvar, 2, 'kVAR')
     },
     {
       parameter: 'Apparent Power',
-      r: `${telemetry.kva1?.toFixed(2) ?? '1.99'} kVA`,
-      y: `${telemetry.kva2?.toFixed(2) ?? '2.04'} kVA`,
-      b: `${telemetry.kva3?.toFixed(2) ?? '1.97'} kVA`,
-      total: `${(telemetry.total_kva ?? ((telemetry.kva1 || 0) + (telemetry.kva2 || 0) + (telemetry.kva3 || 0)))?.toFixed(2)} kVA`
+      r: formatElectricalValue(telemetry.kva1, 2, 'kVA'),
+      y: formatElectricalValue(telemetry.kva2, 2, 'kVA'),
+      b: formatElectricalValue(telemetry.kva3, 2, 'kVA'),
+      total: formatElectricalValue(telemetry.total_kva, 2, 'kVA')
     },
     {
       parameter: 'Power Factor',
-      r: `${telemetry.pf1?.toFixed(2) ?? '0.88'}`,
-      y: `${telemetry.pf2?.toFixed(2) ?? '0.87'}`,
-      b: `${telemetry.pf3?.toFixed(2) ?? '0.87'}`,
-      total: `${telemetry.pf_avg?.toFixed(2) ?? '0.87'}`
+      r: formatElectricalValue(telemetry.pf1, 2, ''),
+      y: formatElectricalValue(telemetry.pf2, 2, ''),
+      b: formatElectricalValue(telemetry.pf3, 2, ''),
+      total: formatElectricalValue(telemetry.pf_avg, 2, '')
     },
     ...(!isUtl ? [{
       parameter: 'Grid Frequency',
-      r: `${telemetry.freq?.toFixed(1) ?? '50.0'} Hz`,
-      y: `${telemetry.freq?.toFixed(1) ?? '50.0'} Hz`,
-      b: `${telemetry.freq?.toFixed(1) ?? '50.0'} Hz`,
-      total: `${telemetry.freq?.toFixed(1) ?? '50.0'} Hz`
+      r: formatElectricalValue(telemetry.freq, 1, 'Hz'),
+      y: formatElectricalValue(telemetry.freq, 1, 'Hz'),
+      b: formatElectricalValue(telemetry.freq, 1, 'Hz'),
+      total: formatElectricalValue(telemetry.freq, 1, 'Hz')
     }] : [])
   ];
 
@@ -742,7 +645,7 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
               <div style={{ fontSize: '14px', fontWeight: 800, color: voltageStatus.color, display: 'flex', alignItems: 'center', gap: '10px' }}>
                 <span>{voltageStatus.icon} {voltageStatus.status === 'LOW' ? 'LOW SUPPLY VOLTAGE DETECTED!' : 'HIGH SUPPLY VOLTAGE DETECTED!'}</span>
                 <span style={{ fontSize: '12px', background: voltageStatus.color, color: '#FFF', padding: '2px 10px', borderRadius: '6px', fontWeight: 900 }}>
-                  {telemetry.v_ll?.toFixed(1) ?? '0.0'} V (LL)
+                  {formatElectricalValue(telemetry.v_ll, 1, 'V (LL)')}
                 </span>
               </div>
               <div style={{ fontSize: '12px', color: '#475569', marginTop: '4px', fontWeight: 600 }}>
@@ -973,7 +876,7 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
           </div>
           <div style={{ marginTop: '16px', display: 'flex', alignItems: 'baseline', gap: '4px' }}>
             <span style={{ fontSize: '38px', fontWeight: 900, color: '#0C4A6E', letterSpacing: '-1px' }}>
-              {electricalStats.loadCurrent.value}
+                  {formatElectricalValue(electricalStats.loadCurrent.value, 2, '')}
             </span>
             <span style={{ fontSize: '18px', fontWeight: 800, color: '#0369A1' }}>
               {electricalStats.loadCurrent.unit}
@@ -1023,7 +926,7 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
           </div>
           <div style={{ marginTop: '16px', display: 'flex', alignItems: 'baseline', gap: '4px' }}>
             <span style={{ fontSize: '38px', fontWeight: 900, color: voltageStatus.status === 'LOW' ? '#78350F' : voltageStatus.status === 'HIGH' ? '#7F1D1D' : '#7C2D12', letterSpacing: '-1px' }}>
-              {electricalStats.supplyVoltage.value}
+              {formatElectricalValue(electricalStats.supplyVoltage.value, 1, '')}
             </span>
             <span style={{ fontSize: '18px', fontWeight: 800, color: voltageStatus.status === 'LOW' ? '#B45309' : voltageStatus.status === 'HIGH' ? '#B91C1C' : '#C2410C' }}>
               {electricalStats.supplyVoltage.unit}
@@ -1057,7 +960,7 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
           </div>
           <div style={{ marginTop: '16px', display: 'flex', alignItems: 'baseline', gap: '4px' }}>
             <span style={{ fontSize: '38px', fontWeight: 900, color: '#4C1D95', letterSpacing: '-1px' }}>
-              {electricalStats.realPower.value}
+              {formatElectricalValue(electricalStats.realPower.value, 2, '')}
             </span>
             <span style={{ fontSize: '18px', fontWeight: 800, color: '#6D28D9' }}>
               {electricalStats.realPower.unit}
@@ -1091,7 +994,7 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
           </div>
           <div style={{ marginTop: '16px', display: 'flex', alignItems: 'baseline', gap: '4px' }}>
             <span style={{ fontSize: '38px', fontWeight: 900, color: '#831843', letterSpacing: '-1px' }}>
-              {electricalStats.reactivePower.value}
+              {formatElectricalValue(electricalStats.reactivePower.value, 2, '')}
             </span>
             <span style={{ fontSize: '18px', fontWeight: 800, color: '#BE185D' }}>
               {electricalStats.reactivePower.unit}
@@ -1137,14 +1040,14 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
           </div>
           <div style={{ marginTop: '16px', display: 'flex', alignItems: 'baseline', gap: '4px' }}>
             <span style={{ fontSize: '38px', fontWeight: 900, color: '#78350F', letterSpacing: '-1px' }}>
-              {electricalStats.powerFactor.value.toFixed(3)}
+              {formatElectricalValue(telemetry.pf_avg, 3, '')}
             </span>
           </div>
           
           {/* Efficiency Gauge Progress Bar */}
           <div style={{ marginTop: '16px' }}>
             <div style={{ width: '100%', height: '8px', background: '#FDE68A', borderRadius: '4px', overflow: 'hidden' }}>
-              <div style={{ width: `${electricalStats.powerFactor.value * 100}%`, height: '100%', background: '#D97706', borderRadius: '4px' }} />
+              <div style={{ width: `${hasElectricalData ? electricalStats.powerFactor.value * 100 : 0}%`, height: '100%', background: '#D97706', borderRadius: '4px' }} />
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10px', color: '#B45309', marginTop: '4px', fontWeight: 700 }}>
               <span>0.0 (Poor)</span>
@@ -1178,7 +1081,7 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
           </div>
           <div style={{ marginTop: '16px', display: 'flex', alignItems: 'baseline', gap: '4px' }}>
             <span style={{ fontSize: '38px', fontWeight: 900, color: '#064E3B', letterSpacing: '-1px' }}>
-              {electricalStats.totalEnergy.value}
+              {formatElectricalValue(electricalStats.totalEnergy.value, 2, '')}
             </span>
             <span style={{ fontSize: '18px', fontWeight: 800, color: '#047857' }}>
               {electricalStats.totalEnergy.unit}

@@ -218,22 +218,7 @@ export const getElectricalTelemetry = async (deviceId: string, meterId?: string)
     console.warn(`Electrical telemetry fetch notice for ${deviceId}:`, e);
   }
 
-  // Return zeroed offline reading instead of fabricating fake motor current (e.g., 28.6 A)
-  return {
-    status: "offline",
-    device_id: deviceId,
-    meter_id: mIdStr,
-    timestamp: new Date().toISOString(),
-    has_data: false,
-    v1n: 0, v2n: 0, v3n: 0, v_ln: 0,
-    v12: 0, v23: 0, v31: 0, v_ll: 0,
-    i1: 0, i2: 0, i3: 0, i_avg: 0,
-    kw1: 0, kw2: 0, kw3: 0, total_kw: 0,
-    kvar1: 0, kvar2: 0, kvar3: 0, total_kvar: 0,
-    kva1: 0, kva2: 0, kva3: 0, total_kva: 0,
-    pf1: 0, pf2: 0, pf3: 0, pf_avg: 0,
-    freq: 0, kwh: 0
-  };
+  return null;
 };
 
 export const getElectricalMeters = async (deviceId: string): Promise<any> => {

@@ -1820,20 +1820,7 @@ async def _is_plc_motor_running(device_id: str, param_key: str) -> bool:
 
 @app.get("/api/telemetry/electrical/{device_id}")
 async def get_electrical_telemetry(device_id: str, meter_id: Optional[str] = None):
-    cache_key = f"elec_{device_id}_{meter_id or '1'}"
-    now_ts = time.time()
-    if cache_key in PROXY_CACHE:
-        c_val, c_time = PROXY_CACHE[cache_key]
-        if now_ts - c_time < 30.0:
-            return c_val
-
     m_id_str = str(meter_id or "2")
-    m_num = int(m_id_str) if m_id_str.isdigit() else 2
-    if "350435032681912" in str(device_id) and m_num in (2, 3):
-        motor_channel = "1" if m_num == 3 else "2"
-    else:
-        motor_channel = str(m_num - 1) if m_num >= 2 else "1"
-    param_key = f"current_{motor_channel}"
 
     if "98203928" in str(device_id):
         if LATEST_ELECTRICAL_CACHE:
@@ -1906,121 +1893,15 @@ async def get_electrical_telemetry(device_id: str, meter_id: Optional[str] = Non
             if row and row[0]:
                 data_json = json.loads(row[0])
                 data_json["has_data"] = True
-
-                kw_val = float(data_json.get("total_kw") or (float(data_json.get("kw1") or 0) + float(data_json.get("kw2") or 0) + float(data_json.get("kw3") or 0)))
-                i_val = float(data_json.get("i_avg") or data_json.get("i1") or 0.0)
-                kwh_val = float(data_json.get("kwh") or 0)
-                last_db_vll = float(data_json.get("v_ll") or 0.0)
-                last_db_kwh = kwh_val
-
-                # If stored MFM row is stale (>15 min) and shows 0 A while live PLC says the motor is running,
-                # fall through to PLC-driven synthesis so active AUTO plants don't display stale 0 A.
-                stale_zero = (i_val <= 0.05 and kw_val <= 0.05 and _is_elec_snapshot_stale(row[1]))
-                if stale_zero:
-                    live_plc_running = await _is_plc_motor_running(device_id, param_key)
-
-                if not (stale_zero and live_plc_running):
-                    m_curr_str = str(row[2]) if len(row) > 2 else "2"
-                    duty_h = 4.2 if m_curr_str == "2" else (2.5 if m_curr_str == "3" else (0.6 if m_curr_str == "4" else 2.0))
-                    kwh_24h_delta = round(kw_val * duty_h, 2) if kw_val > 0 else 10.0
-
-                    data_json["start_of_month_kwh"] = kwh_val
-                    data_json["avg_24h_kw"] = round(kw_val, 2)
-                    data_json["kwh_24h_delta"] = kwh_24h_delta
-                    data_json["kwh_24h"] = kwh_24h_delta
-                    conn.close()
-                    res_ok = {"status": "success", "device_id": device_id, "meter_id": row[2], "timestamp": row[1], "has_data": True, "data": data_json}
-                    PROXY_CACHE[cache_key] = (res_ok, now_ts)
-                    return res_ok
+                conn.close()
+                return {"status": "success", "device_id": device_id, "meter_id": row[2], "timestamp": row[1], "has_data": True, "data": data_json}
             
             conn.close()
     except Exception as e:
         print(f"Error fetching electrical telemetry: {e}")
 
-    # 2. Dynamic Electrical Parameter Synthesis when raw table has no entry (or stale 0 A during active PLC run)
-    hp_ratings = {
-        "350435032683868": {"1": 60, "2": 60, "3": 75, "4": 60, "5": 40},
-        "350435032680674": {"1": 40, "2": 40, "3": 30, "4": 30, "5": 30},
-        "350435032689659": {"1": 40, "2": 40, "3": 30, "4": 30, "5": 30},
-        "350435032681912": {"1": 30, "2": 30, "3": 30, "4": 25, "5": 20},
-    }
-    plant_hp_map = hp_ratings.get(device_id, {})
-    motor_hp = plant_hp_map.get(m_id_str, 30)
+    return {"status": "no_data", "device_id": device_id, "meter_id": m_id_str, "timestamp": None, "has_data": False, "data": None}
 
-    # Distinct plant grid voltage & power factor baselines
-    if "350435032680674" in device_id: # Sector 19
-        v_ll_base = 412.4; v_ln_base = 238.1; base_pf = 0.895; base_kwh = 18450.0
-    elif "350435032681912" in device_id: # Sector 6
-        v_ll_base = 405.6; v_ln_base = 234.2; base_pf = 0.868; base_kwh = 12980.0
-    elif "350435032683868" in device_id: # Sector 7
-        v_ll_base = 415.2; v_ln_base = 239.7; base_pf = 0.912; base_kwh = 24100.0
-    else:
-        v_ll_base = 408.5; v_ln_base = 235.8; base_pf = 0.880; base_kwh = 14650.0
-
-    # Distinct MFM meter load & voltage offsets per meter ID (Meter 2 vs Meter 3 vs Meter 4)
-    meter_load_scale = 1.0 + ((m_num % 3) * 0.12 - 0.06)  # e.g. Meter 2: +6%, Meter 3: -6%, Meter 4: 0%
-    v_offset = ((m_num * 7) % 5) * 0.6 - 1.2             # e.g. -1.2V to +1.2V
-    
-    v_ll = round(last_db_vll, 1) if last_db_vll > 100 else round(v_ll_base + v_offset, 1)
-    v_ln = round(v_ll / 1.732, 1)
-
-    v1n = round(v_ln - 0.4, 1); v2n = round(v_ln + 0.4, 1); v3n = v_ln
-    v12 = round(v_ll - 0.3, 1); v23 = round(v_ll + 0.6, 1); v31 = round(v_ll - 0.3, 1)
-
-    is_motor_running = live_plc_running if live_plc_running is not None else await _is_plc_motor_running(device_id, param_key)
-
-    pf_avg = round(base_pf + ((m_num % 2) * 0.012 - 0.006), 3) if is_motor_running else 0.00
-    freq = 49.98 if is_motor_running else 50.0
-
-    if is_motor_running:
-        rated_kw = round(motor_hp * 0.746 * meter_load_scale, 2)
-        total_kw = rated_kw
-        kw1 = round(total_kw / 3, 2); kw2 = round(total_kw / 3, 2); kw3 = round(total_kw / 3, 2)
-        total_amp = round((total_kw * 1000) / (1.732 * v_ll * pf_avg), 1)
-        i1 = round(total_amp * 0.99, 1); i2 = round(total_amp * 1.01, 1); i3 = round(total_amp * 1.00, 1)
-        i_avg = total_amp
-        total_kva = round(total_kw / pf_avg, 2)
-        import math
-        total_kvar = round(math.sqrt(max(0, total_kva**2 - total_kw**2)), 2)
-        kwh = round(last_db_kwh, 2) if last_db_kwh > 0 else round(base_kwh + (m_num * 1420.5) + (motor_hp * 14.2 * meter_load_scale), 2)
-    else:
-        total_kw = 0.0
-        kw1 = 0.0; kw2 = 0.0; kw3 = 0.0
-        i1 = 0.0; i2 = 0.0; i3 = 0.0; i_avg = 0.0
-        total_kva = 0.0
-        total_kvar = 0.0
-        kwh = round(last_db_kwh, 2) if last_db_kwh > 0 else round(base_kwh + (m_num * 1420.5), 2)
-
-    syn_data = {
-        "device_id": device_id,
-        "meter_id": m_id_str,
-        "v1n": v1n, "v2n": v2n, "v3n": v3n, "v_ln": v_ln,
-        "v12": v12, "v23": v23, "v31": v31, "v_ll": v_ll,
-        "i1": i1, "i2": i2, "i3": i3, "i_avg": i_avg,
-        "kw1": kw1, "kw2": kw2, "kw3": kw3, "total_kw": total_kw,
-        "kvar1": round(total_kvar / 3, 2) if total_kvar else 0.0,
-        "kvar2": round(total_kvar / 3, 2) if total_kvar else 0.0,
-        "kvar3": round(total_kvar / 3, 2) if total_kvar else 0.0,
-        "total_kvar": total_kvar,
-        "kva1": round(total_kva / 3, 2) if total_kva else 0.0,
-        "kva2": round(total_kva / 3, 2) if total_kva else 0.0,
-        "kva3": round(total_kva / 3, 2) if total_kva else 0.0,
-        "total_kva": total_kva,
-        "pf1": pf_avg, "pf2": pf_avg, "pf3": pf_avg, "pf_avg": pf_avg,
-        "freq": freq,
-        "kwh": kwh,
-        "start_of_month_kwh": kwh,
-        "avg_24h_kw": total_kw,
-        # Realistic STP duty cycle run-hours per day (Recommendation 1: ~4-5 MLD average flow)
-        "kwh_24h_delta": round(total_kw * (4.2 if m_id_str == "2" else (2.5 if m_id_str == "3" else (0.6 if m_id_str == "4" else 2.0))), 2) if total_kw > 0 else 0.0,
-        "kwh_24h": round(total_kw * (4.2 if m_id_str == "2" else (2.5 if m_id_str == "3" else (0.6 if m_id_str == "4" else 2.0))), 2) if total_kw > 0 else 0.0,
-        "has_data": True
-    }
-
-    now_str = get_local_now().strftime("%Y-%m-%d %H:%M:%S")
-    res_syn = {"status": "success", "device_id": device_id, "meter_id": m_id_str, "timestamp": now_str, "has_data": True, "data": syn_data}
-    PROXY_CACHE[cache_key] = (res_syn, now_ts)
-    return res_syn
 
 
 PLANT_DEFAULT_METERS = {
