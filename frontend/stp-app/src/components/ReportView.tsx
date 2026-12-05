@@ -228,6 +228,10 @@ export const ReportView: React.FC<ReportViewProps> = ({
 
   useEffect(() => {
     fetchReport();
+    const timer = setInterval(() => {
+      fetchReport();
+    }, 60000);
+    return () => clearInterval(timer);
   }, [selectedDevice, period]);
 
   const handleDeviceChange = (devId: string) => {

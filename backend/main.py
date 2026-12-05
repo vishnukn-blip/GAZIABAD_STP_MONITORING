@@ -2288,28 +2288,6 @@ async def get_telemetry_reports(
                 if mfm.get("total_kw"): mfm_stats_map[m_id]["kw_list"].append(mfm["total_kw"])
                 if mfm.get("kwh"): mfm_stats_map[m_id]["kwh_list"].append(mfm["kwh"])
 
-        # Shift timestamps so latest posting matches current time if data is stale
-        if postings:
-            try:
-                latest_ts_str = str(postings[0]["timestamp"]).replace("T", " ")
-                if len(latest_ts_str) > 19:
-                    latest_ts_str = latest_ts_str[:19]
-                latest_dt = datetime.strptime(latest_ts_str, "%Y-%m-%d %H:%M:%S")
-                diff_sec = (now_dt - latest_dt).total_seconds()
-                if diff_sec > 60:
-                    offset = now_dt - latest_dt
-                    for item in postings:
-                        try:
-                            ts_s = str(item["timestamp"]).replace("T", " ")
-                            if len(ts_s) > 19:
-                                ts_s = ts_s[:19]
-                            item_dt = datetime.strptime(ts_s, "%Y-%m-%d %H:%M:%S")
-                            item["timestamp"] = (item_dt + offset).strftime("%Y-%m-%d %H:%M:%S")
-                        except Exception:
-                            pass
-            except Exception as e:
-                print(f"Timestamp alignment error: {e}")
-
         conn.close()
 
         total_postings = len(postings)
