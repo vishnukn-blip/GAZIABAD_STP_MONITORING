@@ -536,10 +536,10 @@ async def get_telemetry(
     # Auto-log real-time telemetry snapshot to persistent database table
     try:
         current_time_str = get_local_now().strftime("%Y-%m-%d %H:%M:%S")
-        minute_prefix = get_local_now().strftime("%Y-%m-%d %H:%M")
+        five_min_cutoff = (get_local_now() - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
         conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
-        c.execute("SELECT COUNT(*) FROM telemetry_postings WHERE device_id = ? AND timestamp LIKE ?", (target_device_id, f"{minute_prefix}%"))
+        c.execute("SELECT COUNT(*) FROM telemetry_postings WHERE device_id = ? AND timestamp > ?", (target_device_id, five_min_cutoff))
         if c.fetchone()[0] == 0:
             m_map = {
                 "350435032683868": ["M1_60_HP", "M2_75_HP", "M3_60_HP"],
@@ -1752,7 +1752,7 @@ async def poll_stp_telemetry_postings_loop():
                 await get_telemetry(device_id=dev_id)
             except Exception as e:
                 print(f"Background STP telemetry log error ({dev_id}): {e}")
-        await asyncio.sleep(60.0)
+        await asyncio.sleep(300.0)
 
 
 @app.on_event("startup")
