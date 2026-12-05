@@ -31,199 +31,20 @@ export const ReportView: React.FC<ReportViewProps> = ({
   }, [initialDeviceId]);
 
   const fetchReport = async () => {
-    const isWq = isWaterQualityUser || selectedDevice === '98203928';
-    const cacheKey = `report_cache_${selectedDevice}_${period}`;
-
-    let hasCached = false;
-    // For UTL, clear any local cached mock dataset so ONLY fresh dynamic DB telemetry is rendered
-    if (isWq) {
-      try {
-        localStorage.removeItem(cacheKey);
-      } catch {}
-    } else {
-      try {
-        const cachedStr = localStorage.getItem(cacheKey);
-        if (cachedStr) {
-          const cached = JSON.parse(cachedStr);
-          if (cached && cached.summary && cached.postings) {
-            setReportData(cached);
-            setLoading(false);
-            hasCached = true;
-          }
-        }
-      } catch {}
-    }
-
-    if (!hasCached) setLoading(true);
+    setLoading(true);
 
     try {
       const res = await getReportData(selectedDevice, period, startDate || undefined, endDate || undefined);
       if (res && res.summary && res.postings) {
         setReportData(res);
-        try {
-          if (!isWq) {
-            localStorage.setItem(cacheKey, JSON.stringify(res));
-          }
-        } catch {}
-      } else if (!isWq) {
-        // WABAG only fallback if server database is unreachable
-        const initialReport = generateFallbackReportData();
-        setReportData(initialReport);
       } else {
-        // UTL: strictly dynamic, no mock fallback
         setReportData(null);
       }
     } catch {
-      if (!isWq) {
-        const initialReport = generateFallbackReportData();
-        setReportData(initialReport);
-      } else {
-        setReportData(null);
-      }
+      setReportData(null);
     } finally {
       setLoading(false);
     }
-  };
-
-  const DEFAULT_PLANT_MOTORS: Record<string, string[]> = {
-    '350435032683868': ['M1_60_HP', 'M2_75_HP', 'M3_60_HP'],
-    '350435032680674': ['M1_40_HP', 'M2_30_HP'],
-    '350435032689659': ['M1_40_HP', 'M2_30_HP'],
-    '350435032681912': ['M1_30_HP', 'M2_30_HP']
-  };
-
-  const generateFallbackReportData = () => {
-    const isDaily = period === 'daily';
-    const isWeekly = period === 'weekly';
-    const isMonthly = period === 'monthly';
-    const count = isDaily ? 24 : isWeekly ? 28 : isMonthly ? 30 : 52;
-
-    const plantMotors = DEFAULT_PLANT_MOTORS[selectedDevice] || ['M1_40_HP', 'M2_30_HP', 'M3', 'M4', 'M5'];
-    const numMfms = selectedDevice === '350435032683868' ? 3 : 2;
-
-    const postings: any[] = [];
-    const now = new Date();
-    
-    let baseKwh = 14200.0;
-    for (let i = 0; i < count; i++) {
-      const dt = new Date(now.getTime() - (count - 1 - i) * (isDaily ? 3600000 : isWeekly ? 6 * 3600000 : 24 * 3600000));
-      const pct = Math.round(55 + 30 * Math.sin(i * 0.4));
-      const depth = Number(((pct / 100) * 10.2).toFixed(2));
-      const vol = Math.round((pct / 100) * 8000000);
-      const v = Number((233.5 + (i % 3) * 1.2).toFixed(1));
-      const v_ll = Number((v * 1.732).toFixed(1));
-      const isSec6 = selectedDevice === '350435032681912';
-      const isSec19 = selectedDevice === '350435032680674';
-      const i_amp = isSec6 ? 0.0 : Number((26.0 + (i % 5) * 2.5).toFixed(1));
-      const kw = isSec6 ? 0.0 : Number(((v * i_amp * 3 * 0.9) / 1000).toFixed(2));
-      baseKwh += kw * (isDaily ? 1 : 4);
-      
-      const mode = isSec6 ? 'MANUAL' : ((i % 8 === 0) ? 'MANUAL' : (i % 15 === 0) ? 'TRIP' : 'AUTO');
-      const motorsRun = isSec6 ? 0 : isSec19 ? 2 : (mode === 'TRIP' ? 1 : mode === 'MANUAL' ? 2 : 3);
-
-      const motor_statuses: Record<string, string> = {};
-      plantMotors.forEach((mName, idx) => {
-        if (isSec6) {
-          motor_statuses[mName] = 'OFF';
-        } else if (mode === 'TRIP' && idx === 0) {
-          motor_statuses[mName] = 'TRIP';
-        } else {
-          motor_statuses[mName] = idx < motorsRun ? 'ON' : 'OFF';
-        }
-      });
-
-      const mfm_meters: any[] = [];
-      for (let mIdx = 0; mIdx < numMfms; mIdx++) {
-        const mName = plantMotors[mIdx] || `Motor ${mIdx + 1}`;
-        const mId = String(mIdx + 2);
-        const mVolt = Number((v_ll + (mIdx === 0 ? 0.5 : -0.4)).toFixed(1));
-        const mCurr = Number((i_amp * (mIdx === 0 ? 0.6 : 0.4)).toFixed(1));
-        const mKw = Number((kw * (mIdx === 0 ? 0.6 : 0.4)).toFixed(2));
-        const mKwh = Number((baseKwh * (mIdx === 0 ? 0.65 : 0.35)).toFixed(2));
-        mfm_meters.push({
-          meter_id: mId,
-          motor_name: mName,
-          v_ll: mVolt,
-          i_avg: mCurr,
-          total_kw: mKw,
-          kwh: mKwh,
-          pf_avg: 0.95
-        });
-      }
-
-      postings.push({
-        id: i + 1,
-        device_id: selectedDevice,
-        timestamp: dt.toISOString().replace('T', ' ').substring(0, 19),
-        water_level_pct: pct,
-        water_depth_m: depth,
-        current_volume_l: vol,
-        v_ln: v,
-        v_ll: v_ll,
-        i_avg: i_amp,
-        total_kw: kw,
-        kwh: Number(baseKwh.toFixed(2)),
-        pf_avg: 0.95,
-        freq: 49.95,
-        motors_running_count: motorsRun,
-        motors_tripped_count: mode === 'TRIP' ? 1 : 0,
-        operating_mode: mode,
-        motor_statuses,
-        mfm_meters
-      });
-    }
-
-    postings.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-
-    const motor_breakdown = plantMotors.map((mName, idx) => {
-      const isRun = idx < 3;
-      const isTrip = idx === 0 && period === 'daily';
-      return {
-        motor_name: mName,
-        run_hours: isDaily ? (18.5 - idx * 2.5) : (130.0 - idx * 15.0),
-        duty_pct: Number((75.0 - idx * 10.0).toFixed(1)),
-        status: isTrip ? 'TRIPPED' : isRun ? 'RUNNING' : 'STANDBY',
-        tripped_count: isTrip ? 1 : 0
-      };
-    });
-
-    const mfm_breakdown: any[] = [];
-    for (let mIdx = 0; mIdx < numMfms; mIdx++) {
-      const mName = plantMotors[mIdx] || `Motor ${mIdx + 1}`;
-      const mId = String(mIdx + 2);
-      mfm_breakdown.push({
-        meter_id: mId,
-        motor_name: mName,
-        avg_voltage_v: Number((393.5 - mIdx * 0.8).toFixed(1)),
-        avg_current_a: Number((28.5 - mIdx * 4.2).toFixed(1)),
-        avg_power_kw: Number((17.5 - mIdx * 5.0).toFixed(2)),
-        total_kwh_consumed: Number((isDaily ? (220.0 - mIdx * 60) : (6200 - mIdx * 1500)).toFixed(1))
-      });
-    }
-
-    const summary = {
-      total_postings: postings.length,
-      avg_water_level_pct: 72.4,
-      max_water_level_pct: 88.0,
-      min_water_level_pct: 48.0,
-      avg_water_depth_m: 7.38,
-      total_kwh_consumed: isDaily ? 340.5 : isWeekly ? 2280.0 : isMonthly ? 9450.0 : 112000.0,
-      avg_power_kw: 28.4,
-      avg_voltage_v: 393.2,
-      avg_current_a: 27.8,
-      total_motor_run_hours: isDaily ? 68.5 : isWeekly ? 480.0 : 1950.0,
-      mode_hours: {
-        AUTO: isDaily ? 18.0 : isWeekly ? 124.0 : 540.0,
-        MANUAL: isDaily ? 4.5 : isWeekly ? 32.0 : 120.0,
-        STANDBY: isDaily ? 1.0 : isWeekly ? 8.0 : 40.0,
-        TRIP: isDaily ? 0.5 : isWeekly ? 4.0 : 20.0
-      },
-      motor_breakdown,
-      mfm_breakdown,
-      period
-    };
-
-    return { status: 'success', device_id: selectedDevice, period, summary, postings };
   };
 
   useEffect(() => {
