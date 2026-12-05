@@ -1005,7 +1005,9 @@ def init_persistent_db():
         except Exception as err:
             print(f"Migration check for electrical_telemetry: {err}")
 
-        cursor.execute("INSERT OR REPLACE INTO config_store (key, json_data) VALUES ('devices', ?)", (json.dumps(DEFAULT_CENTRAL_DEVICES),))
+        cursor.execute("SELECT json_data FROM config_store WHERE key = 'devices'")
+        if not cursor.fetchone():
+            cursor.execute("INSERT INTO config_store (key, json_data) VALUES ('devices', ?)", (json.dumps(DEFAULT_CENTRAL_DEVICES),))
 
         cursor.execute("SELECT json_data FROM config_store WHERE key = 'tanks'")
         if not cursor.fetchone():
