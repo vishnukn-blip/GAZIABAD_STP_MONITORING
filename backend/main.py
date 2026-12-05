@@ -550,13 +550,23 @@ async def get_telemetry(
             m_list = m_map.get(target_device_id, ["M1_40_HP", "M2_30_HP"])
             meter_ids_for_dev = PLANT_DEFAULT_METERS.get(target_device_id, ["2", "3"])
             elec_by_meter: dict[str, dict] = {}
+            has_fresh_elec = False
+            has_fresh_nv = False
+            if raw_ts:
+                try:
+                    nv_dt = datetime.strptime(raw_ts.split(".")[0], "%Y-%m-%d %H:%M:%S")
+                    if (get_local_now() - nv_dt).total_seconds() <= 600:
+                        has_fresh_nv = True
+                except Exception:
+                    pass
             try:
                 c.execute(
-                    "SELECT meter_id, payload_json FROM electrical_telemetry WHERE device_id = ?",
+                    "SELECT meter_id, payload_json, updated_at FROM electrical_telemetry WHERE device_id = ?",
                     (target_device_id,),
                 )
-                for m_row_id, m_row_json in c.fetchall():
-                    if m_row_json:
+                for m_row_id, m_row_json, m_upd_at in c.fetchall():
+                    if m_row_json and not _is_elec_snapshot_stale(m_upd_at, max_age_seconds=600):
+                        has_fresh_elec = True
                         try:
                             elec_by_meter[str(m_row_id)] = json.loads(m_row_json)
                         except Exception:
@@ -564,85 +574,86 @@ async def get_telemetry(
             except Exception:
                 pass
 
-            live_m_statuses = {}
-            has_auto_run = False
-            has_trip_alarm = False
-            has_manual_run = False
-            live_mfms = []
+            if has_fresh_elec or has_fresh_nv:
+                live_m_statuses = {}
+                has_auto_run = False
+                has_trip_alarm = False
+                has_manual_run = False
+                live_mfms = []
 
-            tank_motors = tanks_out[0].motors if tanks_out else []
-            for m_i, m_name in enumerate(m_list):
-                mot = tank_motors[m_i] if m_i < len(tank_motors) else None
-                m_id_str = meter_ids_for_dev[m_i] if m_i < len(meter_ids_for_dev) else str(m_i + 2)
-                e_data = elec_by_meter.get(m_id_str, {})
-                m_vll = round(float(e_data.get("v_ll") or 0.0), 1)
-                m_vln = round(float(e_data.get("v_ln") or 0.0), 1)
-                m_iavg = round(float(e_data.get("i_avg") or e_data.get("i1") or 0.0), 2)
-                m_kw = round(float(e_data.get("total_kw") or 0.0), 2)
-                m_kwh = round(float(e_data.get("kwh") or 0.0), 2)
-                m_pf = round(float(e_data.get("pf_avg") or 0.0), 3)
-                m_freq = round(float(e_data.get("freq") or 0.0), 2)
+                tank_motors = tanks_out[0].motors if tanks_out else []
+                for m_i, m_name in enumerate(m_list):
+                    mot = tank_motors[m_i] if m_i < len(tank_motors) else None
+                    m_id_str = meter_ids_for_dev[m_i] if m_i < len(meter_ids_for_dev) else str(m_i + 2)
+                    e_data = elec_by_meter.get(m_id_str, {})
+                    m_vll = round(float(e_data.get("v_ll") or 0.0), 1)
+                    m_vln = round(float(e_data.get("v_ln") or 0.0), 1)
+                    m_iavg = round(float(e_data.get("i_avg") or e_data.get("i1") or 0.0), 2)
+                    m_kw = round(float(e_data.get("total_kw") or 0.0), 2)
+                    m_kwh = round(float(e_data.get("kwh") or 0.0), 2)
+                    m_pf = round(float(e_data.get("pf_avg") or 0.0), 3)
+                    m_freq = round(float(e_data.get("freq") or 0.0), 2)
 
-                is_t = bool(mot and mot.is_tripped)
-                is_a = bool(mot and mot.is_running and not is_t)
-                is_man = bool(not is_t and not is_a and m_iavg > 0.05)
+                    is_t = bool(mot and mot.is_tripped)
+                    is_a = bool(mot and mot.is_running and not is_t)
+                    is_man = bool(not is_t and not is_a and m_iavg > 0.05)
 
-                if is_t:
-                    has_trip_alarm = True
-                    live_m_statuses[m_name] = "TRIP"
-                elif is_a:
-                    has_auto_run = True
-                    live_m_statuses[m_name] = "ON"
-                elif is_man:
-                    has_manual_run = True
-                    live_m_statuses[m_name] = "ON"
-                else:
-                    live_m_statuses[m_name] = "OFF"
+                    if is_t:
+                        has_trip_alarm = True
+                        live_m_statuses[m_name] = "TRIP"
+                    elif is_a:
+                        has_auto_run = True
+                        live_m_statuses[m_name] = "ON"
+                    elif is_man:
+                        has_manual_run = True
+                        live_m_statuses[m_name] = "ON"
+                    else:
+                        live_m_statuses[m_name] = "OFF"
 
-                live_mfms.append({
-                    "meter_id": m_id_str,
-                    "motor_name": m_name,
-                    "v_ln": m_vln,
-                    "v_ll": m_vll,
-                    "i_avg": m_iavg,
-                    "total_kw": m_kw,
-                    "kwh": m_kwh,
-                    "pf_avg": m_pf,
-                    "freq": m_freq,
-                })
+                    live_mfms.append({
+                        "meter_id": m_id_str,
+                        "motor_name": m_name,
+                        "v_ln": m_vln,
+                        "v_ll": m_vll,
+                        "i_avg": m_iavg,
+                        "total_kw": m_kw,
+                        "kwh": m_kwh,
+                        "pf_avg": m_pf,
+                        "freq": m_freq,
+                    })
 
-            op_mode_live = "TRIP" if has_trip_alarm else ("AUTO" if has_auto_run else ("MANUAL" if has_manual_run else "STANDBY"))
-            nonzero_vll = [m["v_ll"] for m in live_mfms if m["v_ll"] > 0]
-            nonzero_vln = [m["v_ln"] for m in live_mfms if m["v_ln"] > 0]
-            nonzero_pf = [m["pf_avg"] for m in live_mfms if m["pf_avg"] > 0]
-            nonzero_freq = [m["freq"] for m in live_mfms if m["freq"] > 0]
-            plant_vll = round(sum(nonzero_vll) / len(nonzero_vll), 1) if nonzero_vll else 0.0
-            plant_vln = round(sum(nonzero_vln) / len(nonzero_vln), 1) if nonzero_vln else 0.0
-            plant_i = round(sum(m["i_avg"] for m in live_mfms), 2)
-            plant_kw = round(sum(m["total_kw"] for m in live_mfms), 2)
-            plant_kwh = round(sum(m["kwh"] for m in live_mfms), 2)
-            plant_pf = round(sum(nonzero_pf) / len(nonzero_pf), 3) if nonzero_pf else 0.0
-            plant_freq = round(sum(nonzero_freq) / len(nonzero_freq), 2) if nonzero_freq else 0.0
+                op_mode_live = "TRIP" if has_trip_alarm else ("AUTO" if has_auto_run else ("MANUAL" if has_manual_run else "STANDBY"))
+                nonzero_vll = [m["v_ll"] for m in live_mfms if m["v_ll"] > 0]
+                nonzero_vln = [m["v_ln"] for m in live_mfms if m["v_ln"] > 0]
+                nonzero_pf = [m["pf_avg"] for m in live_mfms if m["pf_avg"] > 0]
+                nonzero_freq = [m["freq"] for m in live_mfms if m["freq"] > 0]
+                plant_vll = round(sum(nonzero_vll) / len(nonzero_vll), 1) if nonzero_vll else 0.0
+                plant_vln = round(sum(nonzero_vln) / len(nonzero_vln), 1) if nonzero_vln else 0.0
+                plant_i = round(sum(m["i_avg"] for m in live_mfms), 2)
+                plant_kw = round(sum(m["total_kw"] for m in live_mfms), 2)
+                plant_kwh = round(sum(m["kwh"] for m in live_mfms), 2)
+                plant_pf = round(sum(nonzero_pf) / len(nonzero_pf), 3) if nonzero_pf else 0.0
+                plant_freq = round(sum(nonzero_freq) / len(nonzero_freq), 2) if nonzero_freq else 0.0
 
-            c.execute("""
-                INSERT INTO telemetry_postings (
-                    device_id, timestamp, water_level_pct, water_depth_m, current_volume_l,
-                    v_ln, v_ll, i_avg, total_kw, kwh, pf_avg, freq,
-                    motors_running_count, motors_tripped_count, operating_mode, raw_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
-                target_device_id,
-                current_time_str,
-                water_level_pct,
-                round((water_level_pct / 100.0) * 10.2, 2),
-                round((water_level_pct / 100.0) * 8000000.0, 0),
-                plant_vln, plant_vll, plant_i, plant_kw, plant_kwh, plant_pf, plant_freq,
-                sum(1 for v in live_m_statuses.values() if v == "ON"),
-                sum(1 for v in live_m_statuses.values() if v == "TRIP"),
-                op_mode_live,
-                json.dumps({"motor_statuses": live_m_statuses, "mfm_meters": live_mfms})
-            ))
-            conn.commit()
+                c.execute("""
+                    INSERT INTO telemetry_postings (
+                        device_id, timestamp, water_level_pct, water_depth_m, current_volume_l,
+                        v_ln, v_ll, i_avg, total_kw, kwh, pf_avg, freq,
+                        motors_running_count, motors_tripped_count, operating_mode, raw_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """, (
+                    target_device_id,
+                    current_time_str,
+                    water_level_pct,
+                    round((water_level_pct / 100.0) * 10.2, 2),
+                    round((water_level_pct / 100.0) * 8000000.0, 0),
+                    plant_vln, plant_vll, plant_i, plant_kw, plant_kwh, plant_pf, plant_freq,
+                    sum(1 for v in live_m_statuses.values() if v == "ON"),
+                    sum(1 for v in live_m_statuses.values() if v == "TRIP"),
+                    op_mode_live,
+                    json.dumps({"motor_statuses": live_m_statuses, "mfm_meters": live_mfms})
+                ))
+                conn.commit()
         conn.close()
     except Exception as err:
         print(f"Live posting log error: {err}")
