@@ -19,13 +19,17 @@ THRESHOLD_MINUTES = int(os.environ.get("ALERT_THRESHOLD_MINUTES", "10"))
 
 SMTP_USER = os.environ.get("SMTP_USER", "")
 SMTP_PASS = os.environ.get("SMTP_APP_PASSWORD", "")
-RECIPIENTS = [
-    r.strip()
-    for r in os.environ.get(
-        "ALERT_RECIPIENTS", "vishnukn@nimblevision.io,ceo@nimblevision.io"
-    ).split(",")
-    if r.strip()
+REQUIRED_RECIPIENTS = [
+    "vishnukn@nimblevision.io",
+    "ceo@nimblevision.io",
+    "vithul.vs@gmail.com",
 ]
+CONFIGURED_RECIPIENTS = [
+    address.strip()
+    for address in os.environ.get("ALERT_RECIPIENTS", "").split(",")
+    if address.strip()
+]
+RECIPIENTS = list(dict.fromkeys(REQUIRED_RECIPIENTS + CONFIGURED_RECIPIENTS))
 
 
 def ist_now() -> datetime:
