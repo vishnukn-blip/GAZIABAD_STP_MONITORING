@@ -152,7 +152,7 @@ def main() -> None:
 
     if down_alerts:
         send_mail(
-            f"[STP ALERT] Device(s) not reporting for >{THRESHOLD_MINUTES} min",
+            f"[STP ALERT] 🔴 Device(s) not reporting for >{THRESHOLD_MINUTES} min",
             f"Checked at {now.strftime('%Y-%m-%d %H:%M:%S')} IST (threshold: {THRESHOLD_MINUTES} min):\n\n"
             + "\n".join(down_alerts),
         )
@@ -160,7 +160,7 @@ def main() -> None:
 
     if recovered_alerts:
         send_mail(
-            "[STP RECOVERED] Device(s) reporting again",
+            "[STP RECOVERED] 🟢 Device(s) reporting again",
             f"Checked at {now.strftime('%Y-%m-%d %H:%M:%S')} IST:\n\n"
             + "\n".join(recovered_alerts),
         )
