@@ -132,7 +132,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
     });
 
     const headers = [
-      'Posting ID', 'Device ID', 'Timestamp', 'Water Level (%)', 'Water Depth (m)',
+      'Posting ID', 'Device ID', 'Timestamp', 'NimbleVision Timestamp', 'Electrical Timestamp', 'Water Level (%)', 'Water Depth (m)',
       'Volume (L)', 'Voltage LL (V)', 'Current Avg (A)',
       'Power (kW)', 'Energy (kWh)', 'Power Factor', 'Frequency (Hz)',
       'Motors Active Count', 'Motors Tripped Count', 'Operating Mode',
@@ -143,12 +143,12 @@ export const ReportView: React.FC<ReportViewProps> = ({
     const csvRows = [headers.join(',')];
 
     reportData.postings.forEach((p: any) => {
-      const motorCols = motorNames.map(m => `"${p.motor_statuses?.[m] || 'OFF'}"`);
+      const motorCols = motorNames.map(m => `"${p.motor_statuses?.[m] ?? ''}"`);
       const mfmCols: (string | number)[] = [];
       mfmList.forEach(m => {
         const foundM = (p.mfm_meters || []).find((x: any) => String(x.meter_id) === String(m.meter_id));
         if (foundM) {
-          mfmCols.push(foundM.v_ll || '', foundM.i_avg || '', foundM.total_kw || '', foundM.kwh || '');
+          mfmCols.push(foundM.v_ll ?? '', foundM.i_avg ?? '', foundM.total_kw ?? '', foundM.kwh ?? '');
         } else {
           mfmCols.push('', '', '', '');
         }
@@ -158,10 +158,12 @@ export const ReportView: React.FC<ReportViewProps> = ({
         p.id,
         `"${p.device_id}"`,
         `"${p.timestamp}"`,
+        `"${p.nimblevision_timestamp || ''}"`,
+        `"${p.electrical_timestamp || ''}"`,
         p.water_level_pct,
         p.water_depth_m,
         p.current_volume_l,
-        p.v_ll || (p.v_ln ? (p.v_ln * 1.732).toFixed(1) : ''),
+        p.v_ll != null ? p.v_ll : (p.v_ln != null ? (p.v_ln * 1.732).toFixed(1) : ''),
         p.i_avg,
         p.total_kw,
         p.kwh,
@@ -565,13 +567,13 @@ export const ReportView: React.FC<ReportViewProps> = ({
               <span style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.5px' }}>WATER LEVEL SUMMARY</span>
             </div>
             <div style={{ fontSize: '24px', fontWeight: 900, color: '#0369A1' }}>
-              {summary.avg_water_level_pct}% <span style={{ fontSize: '12px', color: '#64748B', fontWeight: 700 }}>(Avg)</span>
+              {summary.avg_water_level_pct != null ? `${summary.avg_water_level_pct}%` : '—'} <span style={{ fontSize: '12px', color: '#64748B', fontWeight: 700 }}>(Avg)</span>
             </div>
             <div style={{ fontSize: '11px', color: '#475569', fontWeight: 600, marginTop: '4px' }}>
-              Peak: <strong style={{ color: '#059669' }}>{summary.max_water_level_pct}%</strong> · Min: <strong style={{ color: '#DC2626' }}>{summary.min_water_level_pct}%</strong>
+              Peak: <strong style={{ color: '#059669' }}>{summary.max_water_level_pct != null ? `${summary.max_water_level_pct}%` : '—'}</strong> · Min: <strong style={{ color: '#DC2626' }}>{summary.min_water_level_pct != null ? `${summary.min_water_level_pct}%` : '—'}</strong>
             </div>
             <div style={{ fontSize: '11px', color: '#0284C7', fontWeight: 700, marginTop: '4px' }}>
-              Avg Depth: {summary.avg_water_depth_m}m
+              Avg Depth: {summary.avg_water_depth_m != null ? `${summary.avg_water_depth_m}m` : '—'}
             </div>
           </div>
 
@@ -588,13 +590,13 @@ export const ReportView: React.FC<ReportViewProps> = ({
               <span style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.5px' }}>ENERGY CONSUMPTION</span>
             </div>
             <div style={{ fontSize: '24px', fontWeight: 900, color: '#B45309' }}>
-              {summary.total_kwh_consumed.toLocaleString()} <span style={{ fontSize: '14px', fontWeight: 700 }}>kWh</span>
+              {summary.total_kwh_consumed != null ? summary.total_kwh_consumed.toLocaleString() : '—'} <span style={{ fontSize: '14px', fontWeight: 700 }}>kWh</span>
             </div>
             <div style={{ fontSize: '11px', color: '#78350F', fontWeight: 600, marginTop: '4px' }}>
-              Avg Load: {summary.avg_power_kw} kW · {summary.avg_voltage_v}V · {summary.avg_current_a}A
+              Avg Load: {summary.avg_power_kw != null ? `${summary.avg_power_kw} kW` : '—'} · {summary.avg_voltage_v != null ? `${summary.avg_voltage_v}V` : '—'} · {summary.avg_current_a != null ? `${summary.avg_current_a}A` : '—'}
             </div>
             <div style={{ fontSize: '11px', color: '#B45309', fontWeight: 700, marginTop: '4px' }}>
-              Estimated Tariff Cost: ₹{(summary.total_kwh_consumed * 7.5).toLocaleString(undefined, { maximumFractionDigits: 0 })}
+              Estimated Tariff Cost: {summary.total_kwh_consumed != null ? `₹${(summary.total_kwh_consumed * 7.5).toLocaleString(undefined, { maximumFractionDigits: 0 })}` : '—'}
             </div>
           </div>
 
@@ -611,13 +613,13 @@ export const ReportView: React.FC<ReportViewProps> = ({
               <span style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.5px' }}>MOTOR RUNTIME</span>
             </div>
             <div style={{ fontSize: '24px', fontWeight: 900, color: '#047857' }}>
-              {summary.total_motor_run_hours} <span style={{ fontSize: '14px', fontWeight: 700 }}>Hours</span>
+              {summary.total_motor_run_hours != null ? summary.total_motor_run_hours : '—'} <span style={{ fontSize: '14px', fontWeight: 700 }}>Hours</span>
             </div>
             <div style={{ fontSize: '11px', color: '#065F46', fontWeight: 600, marginTop: '4px' }}>
               Total Data Postings Logged: {summary.total_postings} Records
             </div>
             <div style={{ fontSize: '11px', color: '#047857', fontWeight: 700, marginTop: '4px' }}>
-              Plant Status: ACTIVE RUNNING
+              Plant Status: {latestPosting?.operating_mode || '—'}
             </div>
           </div>
 
@@ -827,7 +829,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
                 {/* Row 1: Excel Category Groups */}
                 <tr style={{ background: '#F1F5F9', color: '#0F172A', fontWeight: 800, textTransform: 'uppercase', borderBottom: '1px solid #CBD5E1', position: 'sticky', top: 0, zIndex: 3 }}>
                   <th rowSpan={2} style={{ padding: '10px 12px', borderRight: '1px solid #CBD5E1', borderBottom: '2px solid #CBD5E1', verticalAlign: 'middle' }}>Posting ID</th>
-                  <th rowSpan={2} style={{ padding: '10px 12px', borderRight: '1px solid #CBD5E1', borderBottom: '2px solid #CBD5E1', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>Timestamp</th>
+                  <th rowSpan={2} style={{ padding: '10px 12px', borderRight: '1px solid #CBD5E1', borderBottom: '2px solid #CBD5E1', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>Database Timestamp<br /><span style={{ fontSize: '9px', fontWeight: 500, textTransform: 'none' }}>Source times shown below when saved</span></th>
                   <th rowSpan={2} style={{ padding: '10px 12px', borderRight: '1px solid #CBD5E1', borderBottom: '2px solid #CBD5E1', verticalAlign: 'middle', textAlign: 'right' }}>Water Level (%)</th>
                   <th rowSpan={2} style={{ padding: '10px 12px', borderRight: '1px solid #CBD5E1', borderBottom: '2px solid #CBD5E1', verticalAlign: 'middle', textAlign: 'right' }}>Water Depth (m)</th>
                   
@@ -992,13 +994,16 @@ export const ReportView: React.FC<ReportViewProps> = ({
                         #{p.id || (idx + 1)}
                       </td>
                       <td style={{ padding: '8px 12px', fontWeight: 700, color: '#0F172A', whiteSpace: 'nowrap', borderRight: '1px solid #CBD5E1' }}>
-                        {p.timestamp}
+                        <div>{p.timestamp}</div>
+                        <div style={{ marginTop: 3, fontSize: 9, lineHeight: 1.4, color: '#64748B', fontWeight: 500 }}>
+                          NV: {p.nimblevision_timestamp || '—'}<br />Electrical: {p.electrical_timestamp || '—'}
+                        </div>
                       </td>
                       <td style={{ padding: '8px 12px', fontWeight: 800, color: '#0284C7', textAlign: 'right', borderRight: '1px solid #CBD5E1' }}>
-                        {p.water_level_pct}%
+                        {p.water_level_pct != null ? `${p.water_level_pct}%` : '—'}
                       </td>
                       <td style={{ padding: '8px 12px', fontWeight: 700, color: '#059669', textAlign: 'right', borderRight: '1px solid #CBD5E1' }}>
-                        {p.water_depth_m} m
+                        {p.water_depth_m != null ? `${p.water_depth_m} m` : '—'}
                       </td>
 
                       {/* Dynamic Columns for each MFM Meter */}
@@ -1030,7 +1035,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
                         {p.i_avg != null ? `${p.i_avg} A` : '-'}
                       </td>
                       <td style={{ padding: '8px 10px', textAlign: 'right', borderRight: '1px solid #E2E8F0', color: '#B45309', fontWeight: 900 }}>
-                        {p.total_kw} kW
+                        {p.total_kw != null ? `${p.total_kw} kW` : '—'}
                       </td>
                       <td style={{ padding: '8px 10px', textAlign: 'right', borderRight: '1px solid #CBD5E1', color: '#0F172A', fontWeight: 800 }}>
                         {p.kwh != null ? `${p.kwh.toLocaleString()} kWh` : '-'}
@@ -1038,7 +1043,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
 
                       {/* Individual Motor Status Columns */}
                       {currentMotorList.map((mName, mIdx) => {
-                        const st = p.motor_statuses?.[mName] || 'OFF';
+                        const st = p.motor_statuses?.[mName];
                         const isRun = st === 'ON' || st === 'RUNNING';
                         const isTrip = st === 'TRIP' || st === 'TRIPPED';
                         return (
@@ -1054,14 +1059,14 @@ export const ReportView: React.FC<ReportViewProps> = ({
                               background: isTrip ? '#FEF2F2' : isRun ? '#ECFDF5' : 'transparent'
                             }}
                           >
-                            {isTrip ? 'TRIP' : isRun ? 'ON' : 'OFF'}
+                            {isTrip ? 'TRIP' : isRun ? 'ON' : st ? 'OFF' : '—'}
                           </td>
                         );
                       })}
 
                       {/* Operation Mode */}
                       <td style={{ padding: '8px 10px', textAlign: 'center', fontWeight: 800, fontSize: '11px', color: isTripped ? '#DC2626' : isManual ? '#D97706' : '#0284C7' }}>
-                        {p.operating_mode || 'AUTO'}
+                        {p.operating_mode || '—'}
                       </td>
                     </tr>
                   );

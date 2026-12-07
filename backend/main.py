@@ -12,13 +12,15 @@ FastAPI fetches the device config from Frappe before calling Nimblevision.
 import os
 import time
 import json
+import hashlib
 import sqlite3
 import httpx
+from bisect import bisect_right
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import random
 from typing import Optional
 from pydantic import BaseModel
@@ -57,6 +59,27 @@ PROXY_CACHE = {}
 def get_local_now() -> datetime:
     """Returns Indian Standard Time (IST, UTC+5:30) matching user's local PC clock."""
     return datetime.utcnow() + timedelta(hours=5, minutes=30)
+
+
+def persist_nimblevision_history(device_id: str, readings: list[dict]) -> None:
+    """Append source API readings once, without replacing or deleting prior records."""
+    if not readings:
+        return
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    try:
+        for reading in readings:
+            if not isinstance(reading, dict):
+                continue
+            source_timestamp = str(reading.get("timestamp") or "")
+            payload_json = json.dumps(reading, separators=(",", ":"), ensure_ascii=False, sort_keys=True)
+            payload_hash = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
+            conn.execute(
+                "INSERT OR IGNORE INTO nimblevision_history (device_id, source_timestamp, payload_hash, payload_json, received_at) VALUES (?, ?, ?, ?, ?)",
+                (str(device_id), source_timestamp, payload_hash, payload_json, datetime.utcnow().isoformat(timespec="microseconds") + "Z"),
+            )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def _ensure_motor_run_state_table(cursor: sqlite3.Cursor) -> None:
@@ -401,6 +424,11 @@ async def get_telemetry(
             })
             if resp.status_code == 200:
                 res_data = resp.json()
+                source_readings = res_data[:200] if isinstance(res_data, list) else ([res_data] if isinstance(res_data, dict) and res_data else [])
+                try:
+                    persist_nimblevision_history(target_device_id, source_readings)
+                except Exception as persist_error:
+                    print(f"Nimblevision history save error ({target_device_id}): {persist_error}")
                 if isinstance(res_data, list) and len(res_data) > 0:
                     raw = res_data[0]
                     # Process chronological history (oldest first, up to 200 entries)
@@ -658,7 +686,12 @@ async def get_telemetry(
                 sum(1 for v in live_m_statuses.values() if v == "ON"),
                 sum(1 for v in live_m_statuses.values() if v == "TRIP"),
                 op_mode_live,
-                json.dumps({"motor_statuses": live_m_statuses, "mfm_meters": live_mfms})
+                json.dumps({
+                    "motor_statuses": live_m_statuses,
+                    "mfm_meters": live_mfms,
+                    "nimblevision_timestamp": raw_ts or None,
+                    "electrical_timestamp": latest_elec_ist,
+                })
             ))
             conn.commit()
         conn.close()
@@ -988,6 +1021,18 @@ def init_persistent_db():
                 raw_json TEXT
             )
         """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS nimblevision_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id TEXT NOT NULL,
+                source_timestamp TEXT NOT NULL DEFAULT '',
+                payload_hash TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                received_at TEXT NOT NULL,
+                UNIQUE(device_id, source_timestamp, payload_hash)
+            )
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_nimblevision_history_device_time ON nimblevision_history(device_id, source_timestamp DESC)")
         conn.commit()
         ensure_electrical_storage(conn)
 
@@ -1982,6 +2027,19 @@ async def get_telemetry_reports(
 
         now_dt = get_local_now()
 
+        def report_local_time(value, is_utc=False):
+            try:
+                cleaned = str(value).strip()
+                if cleaned.endswith("Z"):
+                    cleaned = cleaned[:-1] + "+00:00"
+                parsed = datetime.fromisoformat(cleaned)
+                if parsed.tzinfo is not None:
+                    ist = timezone(timedelta(hours=5, minutes=30))
+                    return parsed.astimezone(ist).replace(tzinfo=None)
+                return parsed + timedelta(hours=5, minutes=30) if is_utc else parsed
+            except Exception:
+                return None
+
         # Calculate time cutoff based on period
         cutoff_dt = None
         if period == "daily":
@@ -2030,6 +2088,129 @@ async def get_telemetry_reports(
         cursor.execute(query, params)
         rows = cursor.fetchall()
 
+        # Prefer append-only source API rows for motor and water history. Keep
+        # legacy report rows before the source-table cutover so old reports remain visible.
+        nv_query = "SELECT id, device_id, source_timestamp, payload_json FROM nimblevision_history WHERE source_timestamp <> ''"
+        nv_params = []
+        if device_id and device_id.lower() != "all":
+            short_id = device_id[-10:] if len(device_id) >= 6 else device_id
+            nv_query += " AND (device_id = ? OR device_id LIKE ?)"
+            nv_params.extend([device_id, f"%{short_id}"])
+        if cutoff_dt:
+            nv_query += " AND source_timestamp >= ?"
+            nv_params.append(cutoff_dt.strftime("%Y-%m-%d %H:%M:%S"))
+        if end_date:
+            try:
+                nv_end = datetime.fromisoformat(end_date.replace("Z", "")).strftime("%Y-%m-%d 23:59:59")
+                nv_query += " AND source_timestamp <= ?"
+                nv_params.append(nv_end)
+            except Exception:
+                pass
+        nv_query += " ORDER BY source_timestamp DESC LIMIT 1000"
+        nv_rows = cursor.execute(nv_query, nv_params).fetchall()
+        source_motor_map = {
+            "350435032683868": [("M1_60_HP", "current_1", "voltage_4"), ("M2_75_HP", "current_2", "voltage_5"), ("M3_60_HP", "current_3", "voltage_6"), ("M4", "current_4", "voltage_7"), ("M5", "low_pressure", "voltage_8")],
+            "350435032680674": [("M1_40_HP", "current_1", "voltage_4"), ("M2_30_HP", "current_2", "voltage_5")],
+            "350435032689659": [("M1_40_HP", "current_1", "voltage_4"), ("M2_30_HP", "current_2", "voltage_5")],
+            "350435032681912": [("M1_30_HP", "current_1", "voltage_4"), ("M2_30_HP", "current_2", "voltage_5")],
+        }
+        source_rows = []
+        for source_id, source_device, source_time, payload_json in nv_rows:
+            try:
+                payload = json.loads(payload_json)
+            except Exception:
+                continue
+            if not isinstance(payload, dict):
+                continue
+            source_device = str(source_device)
+            motor_statuses = {}
+            for motor_name, run_key, trip_key in source_motor_map.get(source_device, []):
+                if run_key not in payload and trip_key not in payload:
+                    continue
+                is_tripped = parse_trip(payload.get(trip_key))
+                is_running = parse_run(payload.get(run_key)) and not is_tripped
+                motor_statuses[motor_name] = "TRIP" if is_tripped else "ON" if is_running else "OFF"
+            running_count = sum(status == "ON" for status in motor_statuses.values())
+            tripped_count = sum(status == "TRIP" for status in motor_statuses.values())
+            water_level = parse_water_level(payload.get("water_level")) if payload.get("water_level") is not None else None
+            source_json = json.dumps({
+                "motor_statuses": motor_statuses,
+                "mfm_meters": [],
+                "nimblevision_timestamp": source_time,
+            })
+            source_rows.append((
+                f"nv-{source_id}", source_device, source_time, water_level,
+                None, None, None, None, None, None, None, None, None,
+                running_count if motor_statuses else None,
+                tripped_count if motor_statuses else None,
+                "TRIP" if tripped_count else None,
+                source_json,
+            ))
+        if source_rows:
+            def motor_signature(raw_json):
+                try:
+                    parsed = json.loads(raw_json or "{}")
+                    statuses = parsed.get("motor_statuses", {}) if isinstance(parsed, dict) else {}
+                    return tuple(sorted(statuses.items())) if isinstance(statuses, dict) else ()
+                except Exception:
+                    return ()
+
+            source_signatures = {
+                (str(row[1]), str(row[2]), row[3], motor_signature(row[16]))
+                for row in source_rows
+            }
+            legacy_rows = [
+                row for row in rows
+                if (str(row[1]), str(row[2]), row[3], motor_signature(row[16])) not in source_signatures
+            ]
+            rows = source_rows + legacy_rows
+            rows.sort(key=lambda row: report_local_time(row[2]) or datetime.min, reverse=True)
+            rows = rows[:1000]
+
+        # Build report electrical values from the original staging/archive rows.
+        # telemetry_postings is retained for motor and water snapshots and as a
+        # historical record; its copied electrical columns are not authoritative.
+        electrical_by_meter = {}
+        report_device_ids = sorted({str(row[1]) for row in rows if row[1]})
+        if report_device_ids:
+            placeholders = ",".join("?" for _ in report_device_ids)
+            lower_local = (cutoff_dt - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S") if cutoff_dt else "0001-01-01 00:00:00"
+            if end_date:
+                try:
+                    upper_local = (datetime.fromisoformat(end_date.replace("Z", "")) + timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
+                except Exception:
+                    upper_local = (now_dt + timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+            else:
+                upper_local = (now_dt + timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+
+            history_rows = cursor.execute(
+                f"SELECT device_id, meter_id, payload_json, recorded_at FROM electrical_history WHERE device_id IN ({placeholders}) AND recorded_at >= ? AND recorded_at <= ?",
+                (*report_device_ids, lower_local, upper_local),
+            ).fetchall()
+            lower_utc = (cutoff_dt - timedelta(minutes=5) - timedelta(hours=5, minutes=30)).strftime("%Y-%m-%dT%H:%M:%S") if cutoff_dt else "0001-01-01T00:00:00"
+            upper_utc = (now_dt + timedelta(minutes=5) - timedelta(hours=5, minutes=30)).strftime("%Y-%m-%dT%H:%M:%S")
+            staging_rows = cursor.execute(
+                f"SELECT device_id, meter_id, payload_json, updated_at FROM electrical_telemetry WHERE device_id IN ({placeholders}) AND updated_at >= ? AND updated_at <= ?",
+                (*report_device_ids, lower_utc, upper_utc),
+            ).fetchall()
+            for source_rows, is_utc in ((history_rows, False), (staging_rows, True)):
+                for source_device, meter_id, payload_json, source_time in source_rows:
+                    source_dt = report_local_time(source_time, is_utc)
+                    try:
+                        source_payload = json.loads(payload_json or "{}")
+                    except Exception:
+                        continue
+                    if source_dt and isinstance(source_payload, dict):
+                        electrical_by_meter.setdefault((str(source_device), str(meter_id)), []).append(
+                            (source_dt, source_time, source_payload)
+                        )
+            for samples in electrical_by_meter.values():
+                samples.sort(key=lambda sample: sample[0])
+            electrical_times = {
+                key: [sample[0] for sample in samples]
+                for key, samples in electrical_by_meter.items()
+            }
+
         postings = []
         levels = []
         depths = []
@@ -2043,15 +2224,16 @@ async def get_telemetry_reports(
         mfm_stats_map = {}
 
         motor_names_map = {
-            "350435032683868": ["M1_60_HP", "M2_75_HP", "M3_60_HP", "M4", "M5"],
-            "350435032680674": ["M1_40_HP", "M2_30_HP", "M3", "M4", "M5"],
-            "350435032689659": ["M1_40_HP", "M2_30_HP", "M3_30_HP", "M4", "M5"],
-            "350435032681912": ["M1_30_HP", "M2_30_HP", "M3", "M4", "M5"]
+            "350435032683868": {"2": "M1_60_HP", "3": "M2_75_HP", "4": "M3_60_HP"},
+            "350435032680674": {"2": "M1_40_HP", "3": "M2_30_HP"},
+            "350435032689659": {"2": "M1_40_HP", "3": "M2_30_HP"},
+            "350435032681912": {"2": "M2_30_HP", "3": "M1_30_HP"},
         }
 
         for r in rows:
             m_statuses = {}
             mfm_meters = []
+            rj = {}
             if len(r) > 16 and r[16]:
                 try:
                     rj = json.loads(r[16])
@@ -2063,35 +2245,79 @@ async def get_telemetry_reports(
                 except Exception:
                     pass
 
-            dev_id = r[1]
-            if not mfm_meters:
-                motors_list = motor_names_map.get(dev_id, ["M1_40_HP", "M2_30_HP", "M3", "M4", "M5"])
-                num_mfms = 3 if dev_id == "350435032683868" else 2
-                v_val = r[7] if r[7] else 405.0
-                i_val = r[8] if r[8] else 25.0
-                kw_val = r[9] if r[9] else 18.0
-                kwh_val = r[10] if r[10] else 14200.0
-                for m_i in range(num_mfms):
-                    m_name = motors_list[m_i]
-                    m_id = str(m_i + 2)
-                    m_v_ll = round(v_val + (-0.5 if m_i % 2 == 0 else 0.8), 1)
-                    m_i_avg = round(i_val * (0.6 if m_i == 0 else (0.35 if m_i == 1 else 0.05)), 1)
-                    m_kw = round(kw_val * (0.6 if m_i == 0 else (0.35 if m_i == 1 else 0.05)), 2)
-                    m_kwh = round(kwh_val * (0.65 if m_i == 0 else (0.30 if m_i == 1 else 0.05)), 2)
-                    mfm_meters.append({
-                        "meter_id": m_id,
-                        "motor_name": m_name,
-                        "v_ll": m_v_ll,
-                        "i_avg": m_i_avg,
-                        "total_kw": m_kw,
-                        "kwh": m_kwh,
-                        "pf_avg": r[11] or 0.95
-                    })
+            if not isinstance(rj, dict):
+                rj = {}
+            nimblevision_timestamp = rj.get("nimblevision_timestamp")
+            electrical_timestamp = rj.get("electrical_timestamp")
+            dev_id = str(r[1] or "")
+            is_nimble_source_row = str(r[0]).startswith("nv-")
+            old_mfm_rows = rj.get("mfm_meters", [])
+            if not isinstance(old_mfm_rows, list):
+                old_mfm_rows = []
+            old_mfm_by_id = {
+                str(m.get("meter_id")): m for m in old_mfm_rows if isinstance(m, dict) and m.get("meter_id") is not None
+            }
+            if dev_id != "98203928":
+                posting_dt = report_local_time(r[2])
+                direct_mfm_meters = []
+                if posting_dt:
+                    meter_names = motor_names_map.get(dev_id, {})
+                    meter_ids = sorted({meter for sample_device, meter in electrical_by_meter if sample_device == dev_id})
+                    for meter_id in meter_ids:
+                        samples = electrical_by_meter.get((dev_id, meter_id), [])
+                        sample_index = bisect_right(electrical_times.get((dev_id, meter_id), []), posting_dt) - 1
+                        if sample_index < 0:
+                            continue
+                        source_dt, source_time, source_payload = samples[sample_index]
+                        if (posting_dt - source_dt).total_seconds() > 300:
+                            continue
+                        old_meter = old_mfm_by_id.get(meter_id, {})
+                        direct_mfm_meters.append({
+                            "meter_id": meter_id,
+                            "motor_name": meter_names.get(meter_id) or old_meter.get("motor_name") or f"Meter {meter_id}",
+                            "v_ln": source_payload.get("v_ln"),
+                            "v_ll": source_payload.get("v_ll"),
+                            "i_avg": source_payload.get("i_avg", source_payload.get("i1")),
+                            "total_kw": source_payload.get("total_kw"),
+                            "kwh": source_payload.get("kwh"),
+                            "pf_avg": source_payload.get("pf_avg"),
+                            "freq": source_payload.get("freq"),
+                            "source_timestamp": source_dt.strftime("%Y-%m-%d %H:%M:%S.%f").rstrip("0").rstrip("."),
+                        })
+                if direct_mfm_meters or is_nimble_source_row:
+                    mfm_meters = direct_mfm_meters
+                    electrical_timestamps = [
+                        f"MFM {meter['meter_id']}: {meter['source_timestamp']}"
+                        for meter in mfm_meters if meter.get("source_timestamp")
+                    ]
+                    electrical_timestamp = "; ".join(electrical_timestamps) or None
+                numeric_values = {
+                    key: [meter[key] for meter in mfm_meters if isinstance(meter.get(key), (int, float))]
+                    for key in ("v_ll", "v_ln", "i_avg", "total_kw", "kwh", "pf_avg", "freq")
+                }
+                values_vll = numeric_values["v_ll"]
+                values_vln = numeric_values["v_ln"]
+                values_i = numeric_values["i_avg"]
+                values_kw = numeric_values["total_kw"]
+                values_kwh = numeric_values["kwh"]
+                values_pf = numeric_values["pf_avg"]
+                values_freq = numeric_values["freq"]
+                if direct_mfm_meters or is_nimble_source_row:
+                    r = list(r)
+                    r[6] = round(sum(values_vln) / len(values_vln), 1) if values_vln else None
+                    r[7] = round(sum(values_vll) / len(values_vll), 1) if values_vll else None
+                    r[8] = round(sum(values_i), 2) if values_i else None
+                    r[9] = round(sum(values_kw), 2) if values_kw else None
+                    r[10] = round(sum(values_kwh), 2) if values_kwh else None
+                    r[11] = round(sum(values_pf) / len(values_pf), 3) if values_pf else None
+                    r[12] = round(sum(values_freq) / len(values_freq), 2) if values_freq else None
 
             p = {
                 "id": r[0],
                 "device_id": r[1],
                 "timestamp": r[2],
+                "nimblevision_timestamp": nimblevision_timestamp,
+                "electrical_timestamp": electrical_timestamp,
                 "water_level_pct": r[3],
                 "water_depth_m": r[4],
                 "current_volume_l": r[5],
@@ -2113,12 +2339,12 @@ async def get_telemetry_reports(
             if r[3] is not None: levels.append(r[3])
             if r[4] is not None: depths.append(r[4])
             if r[9] is not None: powers.append(r[9])
-            if r[10] is not None and r[10] > 0: kwh_list.append(r[10])
+            if r[10] is not None: kwh_list.append(r[10])
             if r[7] is not None: voltages.append(r[7])
             if r[8] is not None: currents.append(r[8])
             if r[13] is not None: motor_run_counts.append(r[13])
-            mode = r[15] if r[15] in mode_counts else "AUTO"
-            mode_counts[mode] += 1
+            if r[15] in mode_counts:
+                mode_counts[r[15]] += 1
 
             for m_name, m_st in m_statuses.items():
                 if m_name not in motor_duty_counts:
@@ -2138,23 +2364,23 @@ async def get_telemetry_reports(
                         "kw_list": [],
                         "kwh_list": []
                     }
-                if mfm.get("v_ll"): mfm_stats_map[m_id]["v_ll_list"].append(mfm["v_ll"])
-                if mfm.get("i_avg"): mfm_stats_map[m_id]["i_avg_list"].append(mfm["i_avg"])
-                if mfm.get("total_kw"): mfm_stats_map[m_id]["kw_list"].append(mfm["total_kw"])
-                if mfm.get("kwh"): mfm_stats_map[m_id]["kwh_list"].append(mfm["kwh"])
+                if mfm.get("v_ll") is not None: mfm_stats_map[m_id]["v_ll_list"].append(mfm["v_ll"])
+                if mfm.get("i_avg") is not None: mfm_stats_map[m_id]["i_avg_list"].append(mfm["i_avg"])
+                if mfm.get("total_kw") is not None: mfm_stats_map[m_id]["kw_list"].append(mfm["total_kw"])
+                if mfm.get("kwh") is not None: mfm_stats_map[m_id]["kwh_list"].append(mfm["kwh"])
 
         conn.close()
 
         total_postings = len(postings)
-        avg_level = round(sum(levels) / len(levels), 1) if levels else 0.0
-        max_level = round(max(levels), 1) if levels else 0.0
-        min_level = round(min(levels), 1) if levels else 0.0
-        avg_depth = round(sum(depths) / len(depths), 2) if depths else 0.0
-        avg_power = round(sum(powers) / len(powers), 2) if powers else 0.0
-        avg_voltage = round(sum(voltages) / len(voltages), 1) if voltages else 0.0
-        avg_current = round(sum(currents) / len(currents), 1) if currents else 0.0
+        avg_level = round(sum(levels) / len(levels), 1) if levels else None
+        max_level = round(max(levels), 1) if levels else None
+        min_level = round(min(levels), 1) if levels else None
+        avg_depth = round(sum(depths) / len(depths), 2) if depths else None
+        avg_power = round(sum(powers) / len(powers), 2) if powers else None
+        avg_voltage = round(sum(voltages) / len(voltages), 1) if voltages else None
+        avg_current = round(sum(currents) / len(currents), 1) if currents else None
 
-        kwh_consumed = round(max(kwh_list) - min(kwh_list), 2) if len(kwh_list) >= 2 else (round(avg_power * 24.0, 2) if period == "daily" else round(avg_power * 168.0, 2))
+        kwh_consumed = round(max(kwh_list) - min(kwh_list), 2) if len(kwh_list) >= 2 else None
 
         # Time breakdown estimate
         hours_per_posting = 1.0
@@ -2163,7 +2389,7 @@ async def get_telemetry_reports(
         elif period == "monthly": hours_per_posting = (30.0 * 24.0) / max(1, total_postings)
         elif period == "yearly": hours_per_posting = (365.0 * 24.0) / max(1, total_postings)
 
-        total_run_hours = round(sum(motor_run_counts) * hours_per_posting, 1) if motor_run_counts else 0.0
+        total_run_hours = round(sum(motor_run_counts) * hours_per_posting, 1) if motor_run_counts else None
 
         mode_hours = {
             "AUTO": round(mode_counts["AUTO"] * hours_per_posting, 1),
@@ -2188,10 +2414,10 @@ async def get_telemetry_reports(
 
         mfm_breakdown = []
         for m_id, st in sorted(mfm_stats_map.items()):
-            v_avg = round(sum(st["v_ll_list"]) / len(st["v_ll_list"]), 1) if st["v_ll_list"] else 0.0
-            i_avg_val = round(sum(st["i_avg_list"]) / len(st["i_avg_list"]), 1) if st["i_avg_list"] else 0.0
-            kw_avg = round(sum(st["kw_list"]) / len(st["kw_list"]), 2) if st["kw_list"] else 0.0
-            kwh_tot = round(max(st["kwh_list"]) - min(st["kwh_list"]), 2) if len(st["kwh_list"]) >= 2 else (max(st["kwh_list"]) if st["kwh_list"] else 0.0)
+            v_avg = round(sum(st["v_ll_list"]) / len(st["v_ll_list"]), 1) if st["v_ll_list"] else None
+            i_avg_val = round(sum(st["i_avg_list"]) / len(st["i_avg_list"]), 1) if st["i_avg_list"] else None
+            kw_avg = round(sum(st["kw_list"]) / len(st["kw_list"]), 2) if st["kw_list"] else None
+            kwh_tot = round(max(st["kwh_list"]) - min(st["kwh_list"]), 2) if len(st["kwh_list"]) >= 2 else None
             mfm_breakdown.append({
                 "meter_id": m_id,
                 "motor_name": st["motor_name"],
