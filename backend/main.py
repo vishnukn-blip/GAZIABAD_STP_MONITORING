@@ -22,6 +22,7 @@ from datetime import datetime, timedelta
 import random
 from typing import Optional
 from pydantic import BaseModel
+from electrical_archive import ensure_electrical_storage, archive_pending_electrical_data
 
 # ── App ───────────────────────────────────────────────────────────────────────
 app = FastAPI(
@@ -533,127 +534,133 @@ async def get_telemetry(
             motors=motors_fallback
         ))
 
-    # Auto-log real-time telemetry snapshot to persistent database table
+    # Auto-log real-time telemetry snapshot to persistent database table ONLY when a new DB packet arrives
     try:
-        current_time_str = get_local_now().strftime("%Y-%m-%d %H:%M:%S")
-        five_min_cutoff = (get_local_now() - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
         conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
-        c.execute("SELECT COUNT(*) FROM telemetry_postings WHERE device_id = ? AND timestamp > ?", (target_device_id, five_min_cutoff))
-        if c.fetchone()[0] == 0:
-            m_map = {
-                "350435032683868": ["M1_60_HP", "M2_75_HP", "M3_60_HP"],
-                "350435032680674": ["M1_40_HP", "M2_30_HP"],
-                "350435032689659": ["M1_40_HP", "M2_30_HP"],
-                "350435032681912": ["M1_30_HP", "M2_30_HP"]
-            }
-            m_list = m_map.get(target_device_id, ["M1_40_HP", "M2_30_HP"])
-            meter_ids_for_dev = PLANT_DEFAULT_METERS.get(target_device_id, ["2", "3"])
-            elec_by_meter: dict[str, dict] = {}
-            has_fresh_elec = False
-            has_fresh_nv = False
-            if raw_ts:
-                try:
-                    nv_dt = datetime.strptime(raw_ts.split(".")[0], "%Y-%m-%d %H:%M:%S")
-                    if (get_local_now() - nv_dt).total_seconds() <= 600:
-                        has_fresh_nv = True
-                except Exception:
-                    pass
-            try:
-                c.execute(
-                    "SELECT meter_id, payload_json, updated_at FROM electrical_telemetry WHERE device_id = ?",
-                    (target_device_id,),
-                )
-                for m_row_id, m_row_json, m_upd_at in c.fetchall():
-                    if m_row_json and not _is_elec_snapshot_stale(m_upd_at, max_age_seconds=600):
-                        has_fresh_elec = True
-                        try:
-                            elec_by_meter[str(m_row_id)] = json.loads(m_row_json)
-                        except Exception:
-                            pass
-            except Exception:
-                pass
+        c.execute("SELECT MAX(timestamp) FROM telemetry_postings WHERE device_id = ?", (target_device_id,))
+        last_posting_ts = (c.fetchone() or [None])[0]
 
-            if has_fresh_elec or has_fresh_nv:
-                live_m_statuses = {}
-                has_auto_run = False
-                has_trip_alarm = False
-                has_manual_run = False
-                live_mfms = []
+        m_map = {
+            "350435032683868": ["M1_60_HP", "M2_75_HP", "M3_60_HP"],
+            "350435032680674": ["M1_40_HP", "M2_30_HP"],
+            "350435032689659": ["M1_40_HP", "M2_30_HP"],
+            "350435032681912": ["M1_30_HP", "M2_30_HP"]
+        }
+        m_list = m_map.get(target_device_id, ["M1_40_HP", "M2_30_HP"])
+        meter_ids_for_dev = PLANT_DEFAULT_METERS.get(target_device_id, ["2", "3"])
+        elec_by_meter: dict[str, dict] = {}
+        latest_elec_ist: Optional[str] = None
+        try:
+            c.execute(
+                "SELECT meter_id, payload_json, updated_at FROM electrical_telemetry WHERE device_id = ? ORDER BY updated_at ASC, id ASC",
+                (target_device_id,),
+            )
+            for m_row_id, m_row_json, m_upd_at in c.fetchall():
+                if m_row_json and m_upd_at:
+                    try:
+                        elec_by_meter[str(m_row_id)] = json.loads(m_row_json)
+                        clean_u = str(m_upd_at).strip().rstrip("Z").replace(" ", "T").split("+")[0].split(".")[0]
+                        u_ist = (datetime.fromisoformat(clean_u) + timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+                        if latest_elec_ist is None or u_ist > latest_elec_ist:
+                            latest_elec_ist = u_ist
+                    except Exception:
+                        pass
+        except Exception:
+            pass
 
-                tank_motors = tanks_out[0].motors if tanks_out else []
-                for m_i, m_name in enumerate(m_list):
-                    mot = tank_motors[m_i] if m_i < len(tank_motors) else None
-                    m_id_str = meter_ids_for_dev[m_i] if m_i < len(meter_ids_for_dev) else str(m_i + 2)
-                    e_data = elec_by_meter.get(m_id_str, {})
-                    m_vll = round(float(e_data.get("v_ll") or 0.0), 1)
-                    m_vln = round(float(e_data.get("v_ln") or 0.0), 1)
-                    m_iavg = round(float(e_data.get("i_avg") or e_data.get("i1") or 0.0), 2)
-                    m_kw = round(float(e_data.get("total_kw") or 0.0), 2)
-                    m_kwh = round(float(e_data.get("kwh") or 0.0), 2)
-                    m_pf = round(float(e_data.get("pf_avg") or 0.0), 3)
-                    m_freq = round(float(e_data.get("freq") or 0.0), 2)
+        should_insert = False
+        posting_ts = None
+        if latest_elec_ist:
+            if not last_posting_ts or latest_elec_ist > last_posting_ts:
+                should_insert = True
+                posting_ts = latest_elec_ist
+        elif raw_ts:
+            nv_clean = raw_ts.split(".")[0]
+            if not last_posting_ts or nv_clean > last_posting_ts:
+                should_insert = True
+                posting_ts = nv_clean
 
-                    is_t = bool(mot and mot.is_tripped)
-                    is_a = bool(mot and mot.is_running and not is_t)
-                    is_man = bool(not is_t and not is_a and m_iavg > 0.05)
+        if should_insert and posting_ts:
+            live_m_statuses = {}
+            has_auto_run = False
+            has_trip_alarm = False
+            has_manual_run = False
+            live_mfms = []
 
-                    if is_t:
-                        has_trip_alarm = True
-                        live_m_statuses[m_name] = "TRIP"
-                    elif is_a:
-                        has_auto_run = True
-                        live_m_statuses[m_name] = "ON"
-                    elif is_man:
-                        has_manual_run = True
-                        live_m_statuses[m_name] = "ON"
-                    else:
-                        live_m_statuses[m_name] = "OFF"
+            tank_motors = tanks_out[0].motors if tanks_out else []
+            for m_i, m_name in enumerate(m_list):
+                mot = tank_motors[m_i] if m_i < len(tank_motors) else None
+                m_id_str = meter_ids_for_dev[m_i] if m_i < len(meter_ids_for_dev) else str(m_i + 2)
+                e_data = elec_by_meter.get(m_id_str, {})
+                m_vll = round(float(e_data.get("v_ll") or 0.0), 1)
+                m_vln = round(float(e_data.get("v_ln") or 0.0), 1)
+                m_iavg = round(float(e_data.get("i_avg") or e_data.get("i1") or 0.0), 2)
+                m_kw = round(float(e_data.get("total_kw") or 0.0), 2)
+                m_kwh = round(float(e_data.get("kwh") or 0.0), 2)
+                m_pf = round(float(e_data.get("pf_avg") or 0.0), 3)
+                m_freq = round(float(e_data.get("freq") or 0.0), 2)
 
-                    live_mfms.append({
-                        "meter_id": m_id_str,
-                        "motor_name": m_name,
-                        "v_ln": m_vln,
-                        "v_ll": m_vll,
-                        "i_avg": m_iavg,
-                        "total_kw": m_kw,
-                        "kwh": m_kwh,
-                        "pf_avg": m_pf,
-                        "freq": m_freq,
-                    })
+                is_t = bool(mot and mot.is_tripped)
+                is_a = bool(mot and mot.is_running and not is_t)
+                is_man = bool(not is_t and not is_a and m_iavg > 0.05)
 
-                op_mode_live = "TRIP" if has_trip_alarm else ("AUTO" if has_auto_run else ("MANUAL" if has_manual_run else "STANDBY"))
-                nonzero_vll = [m["v_ll"] for m in live_mfms if m["v_ll"] > 0]
-                nonzero_vln = [m["v_ln"] for m in live_mfms if m["v_ln"] > 0]
-                nonzero_pf = [m["pf_avg"] for m in live_mfms if m["pf_avg"] > 0]
-                nonzero_freq = [m["freq"] for m in live_mfms if m["freq"] > 0]
-                plant_vll = round(sum(nonzero_vll) / len(nonzero_vll), 1) if nonzero_vll else 0.0
-                plant_vln = round(sum(nonzero_vln) / len(nonzero_vln), 1) if nonzero_vln else 0.0
-                plant_i = round(sum(m["i_avg"] for m in live_mfms), 2)
-                plant_kw = round(sum(m["total_kw"] for m in live_mfms), 2)
-                plant_kwh = round(sum(m["kwh"] for m in live_mfms), 2)
-                plant_pf = round(sum(nonzero_pf) / len(nonzero_pf), 3) if nonzero_pf else 0.0
-                plant_freq = round(sum(nonzero_freq) / len(nonzero_freq), 2) if nonzero_freq else 0.0
+                if is_t:
+                    has_trip_alarm = True
+                    live_m_statuses[m_name] = "TRIP"
+                elif is_a:
+                    has_auto_run = True
+                    live_m_statuses[m_name] = "ON"
+                elif is_man:
+                    has_manual_run = True
+                    live_m_statuses[m_name] = "ON"
+                else:
+                    live_m_statuses[m_name] = "OFF"
 
-                c.execute("""
-                    INSERT INTO telemetry_postings (
-                        device_id, timestamp, water_level_pct, water_depth_m, current_volume_l,
-                        v_ln, v_ll, i_avg, total_kw, kwh, pf_avg, freq,
-                        motors_running_count, motors_tripped_count, operating_mode, raw_json
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """, (
-                    target_device_id,
-                    current_time_str,
-                    water_level_pct,
-                    round((water_level_pct / 100.0) * 10.2, 2),
-                    round((water_level_pct / 100.0) * 8000000.0, 0),
-                    plant_vln, plant_vll, plant_i, plant_kw, plant_kwh, plant_pf, plant_freq,
-                    sum(1 for v in live_m_statuses.values() if v == "ON"),
-                    sum(1 for v in live_m_statuses.values() if v == "TRIP"),
-                    op_mode_live,
-                    json.dumps({"motor_statuses": live_m_statuses, "mfm_meters": live_mfms})
-                ))
-                conn.commit()
+                live_mfms.append({
+                    "meter_id": m_id_str,
+                    "motor_name": m_name,
+                    "v_ln": m_vln,
+                    "v_ll": m_vll,
+                    "i_avg": m_iavg,
+                    "total_kw": m_kw,
+                    "kwh": m_kwh,
+                    "pf_avg": m_pf,
+                    "freq": m_freq,
+                })
+
+            op_mode_live = "TRIP" if has_trip_alarm else ("AUTO" if has_auto_run else ("MANUAL" if has_manual_run else "STANDBY"))
+            nonzero_vll = [m["v_ll"] for m in live_mfms if m["v_ll"] > 0]
+            nonzero_vln = [m["v_ln"] for m in live_mfms if m["v_ln"] > 0]
+            nonzero_pf = [m["pf_avg"] for m in live_mfms if m["pf_avg"] > 0]
+            nonzero_freq = [m["freq"] for m in live_mfms if m["freq"] > 0]
+            plant_vll = round(sum(nonzero_vll) / len(nonzero_vll), 1) if nonzero_vll else 0.0
+            plant_vln = round(sum(nonzero_vln) / len(nonzero_vln), 1) if nonzero_vln else 0.0
+            plant_i = round(sum(m["i_avg"] for m in live_mfms), 2)
+            plant_kw = round(sum(m["total_kw"] for m in live_mfms), 2)
+            plant_kwh = round(sum(m["kwh"] for m in live_mfms), 2)
+            plant_pf = round(sum(nonzero_pf) / len(nonzero_pf), 3) if nonzero_pf else 0.0
+            plant_freq = round(sum(nonzero_freq) / len(nonzero_freq), 2) if nonzero_freq else 0.0
+
+            c.execute("""
+                INSERT INTO telemetry_postings (
+                    device_id, timestamp, water_level_pct, water_depth_m, current_volume_l,
+                    v_ln, v_ll, i_avg, total_kw, kwh, pf_avg, freq,
+                    motors_running_count, motors_tripped_count, operating_mode, raw_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (
+                target_device_id,
+                posting_ts,
+                water_level_pct,
+                round((water_level_pct / 100.0) * 10.2, 2),
+                round((water_level_pct / 100.0) * 8000000.0, 0),
+                plant_vln, plant_vll, plant_i, plant_kw, plant_kwh, plant_pf, plant_freq,
+                sum(1 for v in live_m_statuses.values() if v == "ON"),
+                sum(1 for v in live_m_statuses.values() if v == "TRIP"),
+                op_mode_live,
+                json.dumps({"motor_statuses": live_m_statuses, "mfm_meters": live_mfms})
+            ))
+            conn.commit()
         conn.close()
     except Exception as err:
         print(f"Live posting log error: {err}")
@@ -682,7 +689,7 @@ async def get_telemetry(
                 pass
             try:
                 cur_h.execute(
-                    "SELECT meter_id, payload_json, updated_at FROM electrical_telemetry WHERE device_id = ?",
+                    "SELECT meter_id, payload_json, updated_at FROM electrical_telemetry WHERE device_id = ? ORDER BY updated_at ASC, id ASC",
                     (target_device_id,)
                 )
                 for m_id, p_json, upd_at in cur_h.fetchall():
@@ -745,7 +752,7 @@ async def get_telemetry(
         try:
             meter_offset_rs = 1 if "98203928" in str(target_device_id) else 2
             cur_rs.execute(
-                "SELECT meter_id, payload_json, updated_at FROM electrical_telemetry WHERE device_id = ?",
+                "SELECT meter_id, payload_json, updated_at FROM electrical_telemetry WHERE device_id = ? ORDER BY updated_at DESC, id DESC",
                 (target_device_id,),
             )
             now_utc_rs = datetime.utcnow()
@@ -953,11 +960,11 @@ def init_persistent_db():
         """)
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS electrical_telemetry (
-                device_id TEXT,
-                meter_id TEXT DEFAULT '1',
-                payload_json TEXT,
-                updated_at TEXT,
-                PRIMARY KEY (device_id, meter_id)
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id TEXT NOT NULL,
+                meter_id TEXT NOT NULL DEFAULT '1',
+                payload_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
             )
         """)
         cursor.execute("""
@@ -982,28 +989,7 @@ def init_persistent_db():
             )
         """)
         conn.commit()
-
-        # Schema migration check: ensure composite PRIMARY KEY (device_id, meter_id)
-        try:
-            cursor.execute("PRAGMA table_info(electrical_telemetry)")
-            info = cursor.fetchall()
-            pk_cols = [row[1] for row in info if row[5] > 0]
-            if len(pk_cols) < 2:
-                cursor.execute("""
-                    CREATE TABLE IF NOT EXISTS electrical_telemetry_v2 (
-                        device_id TEXT,
-                        meter_id TEXT DEFAULT '1',
-                        payload_json TEXT,
-                        updated_at TEXT,
-                        PRIMARY KEY (device_id, meter_id)
-                    )
-                """)
-                cursor.execute("INSERT OR IGNORE INTO electrical_telemetry_v2 SELECT device_id, COALESCE(meter_id, '1'), payload_json, updated_at FROM electrical_telemetry")
-                cursor.execute("DROP TABLE electrical_telemetry")
-                cursor.execute("ALTER TABLE electrical_telemetry_v2 RENAME TO electrical_telemetry")
-                conn.commit()
-        except Exception as err:
-            print(f"Migration check for electrical_telemetry: {err}")
+        ensure_electrical_storage(conn)
 
         cursor.execute("SELECT json_data FROM config_store WHERE key = 'devices'")
         if not cursor.fetchone():
@@ -1452,60 +1438,12 @@ async def receive_electrical_telemetry(
         conn = sqlite3.connect(DB_PATH)
         cursor = conn.cursor()
         
-        # Ensure composite PK schema migration is active
-        try:
-            cursor.execute("PRAGMA table_info(electrical_telemetry)")
-            info = cursor.fetchall()
-            pk_cols = [row[1] for row in info if row[5] > 0]
-            if len(pk_cols) < 2:
-                cursor.execute("""
-                    CREATE TABLE IF NOT EXISTS electrical_telemetry_v2 (
-                        device_id TEXT,
-                        meter_id TEXT DEFAULT '1',
-                        payload_json TEXT,
-                        updated_at TEXT,
-                        PRIMARY KEY (device_id, meter_id)
-                    )
-                """)
-                cursor.execute("INSERT OR IGNORE INTO electrical_telemetry_v2 SELECT device_id, COALESCE(meter_id, '1'), payload_json, updated_at FROM electrical_telemetry")
-                cursor.execute("DROP TABLE electrical_telemetry")
-                cursor.execute("ALTER TABLE electrical_telemetry_v2 RENAME TO electrical_telemetry")
-                conn.commit()
-        except Exception:
-            pass
-
         cursor.execute(
-            "INSERT OR REPLACE INTO electrical_telemetry (device_id, meter_id, payload_json, updated_at) VALUES (?, ?, ?, ?)",
+            "INSERT INTO electrical_telemetry (device_id, meter_id, payload_json, updated_at) VALUES (?, ?, ?, ?)",
             (target_device, target_meter, json.dumps(data_dict), now_str)
         )
         try:
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS electrical_history (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    device_id TEXT,
-                    meter_id TEXT,
-                    i_avg REAL,
-                    payload_json TEXT,
-                    recorded_at TEXT
-                )
-            """)
-            cursor.execute("PRAGMA table_info(electrical_history)")
-            eh_cols = {col[1] for col in cursor.fetchall()}
-            if "payload_json" not in eh_cols:
-                cursor.execute("ALTER TABLE electrical_history ADD COLUMN payload_json TEXT")
-            ist_now = get_local_now()
-            ist_str = ist_now.strftime("%Y-%m-%d %H:%M:%S")
-            ist_min = ist_now.strftime("%Y-%m-%d %H:%M")
             i_hist = float(data_dict.get("i_avg") or data_dict.get("i1") or 0.0)
-            cursor.execute(
-                "SELECT COUNT(*) FROM electrical_history WHERE device_id = ? AND meter_id = ? AND recorded_at LIKE ?",
-                (target_device, target_meter, f"{ist_min}%")
-            )
-            if cursor.fetchone()[0] == 0:
-                cursor.execute(
-                    "INSERT INTO electrical_history (device_id, meter_id, i_avg, payload_json, recorded_at) VALUES (?, ?, ?, ?, ?)",
-                    (target_device, target_meter, i_hist, json.dumps(data_dict), ist_str)
-                )
             m_num_i = int(target_meter) if str(target_meter).isdigit() else 2
             if "350435032681912" in target_device and m_num_i in (2, 3):
                 m_chan_i = "1" if m_num_i == 3 else "2"
@@ -1780,6 +1718,12 @@ async def startup_event():
             print("DB: Remote/Local connection not available")
 
     await loop.run_in_executor(_DB_THREAD_POOL, _startup_connect)
+    try:
+        archived = await loop.run_in_executor(_DB_THREAD_POOL, archive_pending_electrical_data, DB_PATH)
+        if archived:
+            print(f"DB: Archived {archived} completed-day electrical readings during startup recovery")
+    except Exception as err:
+        print(f"DB: Electrical archive recovery failed; staged rows were retained: {err}")
     # Prime the cache immediately
     await loop.run_in_executor(_DB_THREAD_POOL, _threaded_poll)
     # Start background refresh loop
@@ -1879,13 +1823,13 @@ async def get_electrical_telemetry(device_id: str, meter_id: Optional[str] = Non
 
             if meter_id:
                 cursor.execute(
-                    "SELECT payload_json, updated_at, meter_id FROM electrical_telemetry WHERE (device_id = ? OR device_id LIKE ?) AND meter_id = ? ORDER BY updated_at DESC LIMIT 1",
+                    "SELECT payload_json, updated_at, meter_id FROM electrical_telemetry WHERE (device_id = ? OR device_id LIKE ?) AND meter_id = ? ORDER BY updated_at DESC, id DESC LIMIT 1",
                     (device_id, f"%{short_id}", str(meter_id))
                 )
                 row = cursor.fetchone()
             else:
                 cursor.execute(
-                    "SELECT payload_json, updated_at, meter_id FROM electrical_telemetry WHERE (device_id = ? OR device_id LIKE ?) ORDER BY updated_at DESC LIMIT 1",
+                    "SELECT payload_json, updated_at, meter_id FROM electrical_telemetry WHERE (device_id = ? OR device_id LIKE ?) ORDER BY updated_at DESC, id DESC LIMIT 1",
                     (device_id, f"%{short_id}")
                 )
                 row = cursor.fetchone()
@@ -1895,6 +1839,23 @@ async def get_electrical_telemetry(device_id: str, meter_id: Optional[str] = Non
                 data_json["has_data"] = True
                 conn.close()
                 return {"status": "success", "device_id": device_id, "meter_id": row[2], "timestamp": row[1], "has_data": True, "data": data_json}
+
+            if meter_id:
+                cursor.execute(
+                    "SELECT payload_json, recorded_at, meter_id FROM electrical_history WHERE (device_id = ? OR device_id LIKE ?) AND meter_id = ? ORDER BY recorded_at DESC, id DESC LIMIT 1",
+                    (device_id, f"%{short_id}", str(meter_id))
+                )
+            else:
+                cursor.execute(
+                    "SELECT payload_json, recorded_at, meter_id FROM electrical_history WHERE (device_id = ? OR device_id LIKE ?) ORDER BY recorded_at DESC, id DESC LIMIT 1",
+                    (device_id, f"%{short_id}")
+                )
+            archived_row = cursor.fetchone()
+            if archived_row and archived_row[0]:
+                data_json = json.loads(archived_row[0])
+                data_json["has_data"] = True
+                conn.close()
+                return {"status": "success", "device_id": device_id, "meter_id": archived_row[2], "timestamp": archived_row[1], "has_data": True, "data": data_json}
             
             conn.close()
     except Exception as e:

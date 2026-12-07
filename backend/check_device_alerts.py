@@ -90,15 +90,31 @@ def main() -> None:
             continue
 
         cur.execute("SELECT MAX(recorded_at) FROM electrical_history WHERE device_id = ?", (dev_id,))
-        last_ts = (cur.fetchone() or [None])[0]
+        last_history_ts = (cur.fetchone() or [None])[0]
+        cur.execute("SELECT MAX(updated_at) FROM electrical_telemetry WHERE device_id = ?", (dev_id,))
+        last_staging_ts = (cur.fetchone() or [None])[0]
 
-        age_mins = None
-        if last_ts:
+        candidates = []
+        if last_history_ts:
             try:
-                last_dt = datetime.strptime(str(last_ts).split(".")[0], "%Y-%m-%d %H:%M:%S")
-                age_mins = round((now - last_dt).total_seconds() / 60.0, 1)
+                history_dt = datetime.strptime(str(last_history_ts).split(".")[0], "%Y-%m-%d %H:%M:%S")
+                candidates.append((history_dt, str(last_history_ts)))
             except Exception:
                 pass
+        if last_staging_ts:
+            try:
+                raw_staging = str(last_staging_ts).strip()
+                if raw_staging.endswith("Z"):
+                    raw_staging = raw_staging[:-1] + "+00:00"
+                staging_dt = datetime.fromisoformat(raw_staging)
+                if staging_dt.tzinfo is not None:
+                    staging_dt = staging_dt.astimezone(timezone(timedelta(hours=5, minutes=30))).replace(tzinfo=None)
+                candidates.append((staging_dt, staging_dt.strftime("%Y-%m-%d %H:%M:%S")))
+            except Exception:
+                pass
+
+        last_dt, last_ts = max(candidates, key=lambda item: item[0]) if candidates else (None, None)
+        age_mins = round((now - last_dt).total_seconds() / 60.0, 1) if last_dt else None
 
         is_stale = (age_mins is None) or (age_mins > THRESHOLD_MINUTES)
         was_alerted = bool(state.get(dev_id, False))

@@ -1,0 +1,2 @@
+CRON_TZ=Asia/Kolkata
+5 0 * * * /usr/bin/docker exec stp_backend python /app/archive_electrical_history.py >> /home/ubuntu/stp-electrical-archive.log 2>&1
