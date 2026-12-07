@@ -14,7 +14,6 @@ import time
 import json
 import sqlite3
 import httpx
-from bisect import bisect_right
 from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -1983,19 +1982,6 @@ async def get_telemetry_reports(
 
         now_dt = get_local_now()
 
-        def report_local_time(value, is_utc=False):
-            try:
-                cleaned = str(value).strip()
-                if cleaned.endswith("Z"):
-                    cleaned = cleaned[:-1] + "+00:00"
-                parsed = datetime.fromisoformat(cleaned)
-                if parsed.tzinfo is not None:
-                    ist = timezone(timedelta(hours=5, minutes=30))
-                    return parsed.astimezone(ist).replace(tzinfo=None)
-                return parsed + timedelta(hours=5, minutes=30) if is_utc else parsed
-            except Exception:
-                return None
-
         # Calculate time cutoff based on period
         cutoff_dt = None
         if period == "daily":
@@ -2044,50 +2030,6 @@ async def get_telemetry_reports(
         cursor.execute(query, params)
         rows = cursor.fetchall()
 
-        # Build report electrical values from the original staging/archive rows.
-        # telemetry_postings is retained for motor and water snapshots and as a
-        # historical record; its copied electrical columns are not authoritative.
-        electrical_by_meter = {}
-        report_device_ids = sorted({str(row[1]) for row in rows if row[1]})
-        if report_device_ids:
-            placeholders = ",".join("?" for _ in report_device_ids)
-            lower_local = (cutoff_dt - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S") if cutoff_dt else "0001-01-01 00:00:00"
-            if end_date:
-                try:
-                    upper_local = (datetime.fromisoformat(end_date.replace("Z", "")) + timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
-                except Exception:
-                    upper_local = (now_dt + timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
-            else:
-                upper_local = (now_dt + timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
-
-            history_rows = cursor.execute(
-                f"SELECT device_id, meter_id, payload_json, recorded_at FROM electrical_history WHERE device_id IN ({placeholders}) AND recorded_at >= ? AND recorded_at <= ?",
-                (*report_device_ids, lower_local, upper_local),
-            ).fetchall()
-            lower_utc = (cutoff_dt - timedelta(minutes=5) - timedelta(hours=5, minutes=30)).strftime("%Y-%m-%dT%H:%M:%S") if cutoff_dt else "0001-01-01T00:00:00"
-            upper_utc = (now_dt + timedelta(minutes=5) - timedelta(hours=5, minutes=30)).strftime("%Y-%m-%dT%H:%M:%S")
-            staging_rows = cursor.execute(
-                f"SELECT device_id, meter_id, payload_json, updated_at FROM electrical_telemetry WHERE device_id IN ({placeholders}) AND updated_at >= ? AND updated_at <= ?",
-                (*report_device_ids, lower_utc, upper_utc),
-            ).fetchall()
-            for source_rows, is_utc in ((history_rows, False), (staging_rows, True)):
-                for source_device, meter_id, payload_json, source_time in source_rows:
-                    source_dt = report_local_time(source_time, is_utc)
-                    try:
-                        source_payload = json.loads(payload_json or "{}")
-                    except Exception:
-                        continue
-                    if source_dt and isinstance(source_payload, dict):
-                        electrical_by_meter.setdefault((str(source_device), str(meter_id)), []).append(
-                            (source_dt, source_time, source_payload)
-                        )
-            for samples in electrical_by_meter.values():
-                samples.sort(key=lambda sample: sample[0])
-            electrical_times = {
-                key: [sample[0] for sample in samples]
-                for key, samples in electrical_by_meter.items()
-            }
-
         postings = []
         levels = []
         depths = []
@@ -2099,13 +2041,6 @@ async def get_telemetry_reports(
         mode_counts = {"AUTO": 0, "MANUAL": 0, "STANDBY": 0, "TRIP": 0}
         motor_duty_counts = {}
         mfm_stats_map = {}
-
-        motor_names_map = {
-            "350435032683868": {"2": "M1_60_HP", "3": "M2_75_HP", "4": "M3_60_HP"},
-            "350435032680674": {"2": "M1_40_HP", "3": "M2_30_HP"},
-            "350435032689659": {"2": "M1_40_HP", "3": "M2_30_HP"},
-            "350435032681912": {"2": "M2_30_HP", "3": "M1_30_HP"},
-        }
 
         for r in rows:
             m_statuses = {}
@@ -2124,62 +2059,6 @@ async def get_telemetry_reports(
 
             if not isinstance(rj, dict):
                 rj = {}
-            dev_id = str(r[1] or "")
-            old_mfm_rows = rj.get("mfm_meters", [])
-            if not isinstance(old_mfm_rows, list):
-                old_mfm_rows = []
-            old_mfm_by_id = {
-                str(m.get("meter_id")): m for m in old_mfm_rows if isinstance(m, dict) and m.get("meter_id") is not None
-            }
-            if dev_id != "98203928":
-                posting_dt = report_local_time(r[2])
-                direct_mfm_meters = []
-                if posting_dt:
-                    meter_names = motor_names_map.get(dev_id, {})
-                    meter_ids = sorted({meter for sample_device, meter in electrical_by_meter if sample_device == dev_id})
-                    for meter_id in meter_ids:
-                        samples = electrical_by_meter.get((dev_id, meter_id), [])
-                        sample_index = bisect_right(electrical_times.get((dev_id, meter_id), []), posting_dt) - 1
-                        if sample_index < 0:
-                            continue
-                        source_dt, source_time, source_payload = samples[sample_index]
-                        if (posting_dt - source_dt).total_seconds() > 300:
-                            continue
-                        old_meter = old_mfm_by_id.get(meter_id, {})
-                        direct_mfm_meters.append({
-                            "meter_id": meter_id,
-                            "motor_name": meter_names.get(meter_id) or old_meter.get("motor_name") or f"Meter {meter_id}",
-                            "v_ln": source_payload.get("v_ln"),
-                            "v_ll": source_payload.get("v_ll"),
-                            "i_avg": source_payload.get("i_avg", source_payload.get("i1")),
-                            "total_kw": source_payload.get("total_kw"),
-                            "kwh": source_payload.get("kwh"),
-                            "pf_avg": source_payload.get("pf_avg"),
-                            "freq": source_payload.get("freq"),
-                        })
-                if direct_mfm_meters:
-                    mfm_meters = direct_mfm_meters
-                numeric_values = {
-                    key: [meter[key] for meter in mfm_meters if isinstance(meter.get(key), (int, float))]
-                    for key in ("v_ll", "v_ln", "i_avg", "total_kw", "kwh", "pf_avg", "freq")
-                }
-                values_vll = numeric_values["v_ll"]
-                values_vln = numeric_values["v_ln"]
-                values_i = numeric_values["i_avg"]
-                values_kw = numeric_values["total_kw"]
-                values_kwh = numeric_values["kwh"]
-                values_pf = numeric_values["pf_avg"]
-                values_freq = numeric_values["freq"]
-                if direct_mfm_meters:
-                    r = list(r)
-                    r[6] = round(sum(values_vln) / len(values_vln), 1) if values_vln else None
-                    r[7] = round(sum(values_vll) / len(values_vll), 1) if values_vll else None
-                    r[8] = round(sum(values_i), 2) if values_i else None
-                    r[9] = round(sum(values_kw), 2) if values_kw else None
-                    r[10] = round(sum(values_kwh), 2) if values_kwh else None
-                    r[11] = round(sum(values_pf) / len(values_pf), 3) if values_pf else None
-                    r[12] = round(sum(values_freq) / len(values_freq), 2) if values_freq else None
-
             p = {
                 "id": r[0],
                 "device_id": r[1],
