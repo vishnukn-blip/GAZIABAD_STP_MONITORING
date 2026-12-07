@@ -12,7 +12,6 @@ FastAPI fetches the device config from Frappe before calling Nimblevision.
 import os
 import time
 import json
-import hashlib
 import sqlite3
 import httpx
 from bisect import bisect_right
@@ -59,27 +58,6 @@ PROXY_CACHE = {}
 def get_local_now() -> datetime:
     """Returns Indian Standard Time (IST, UTC+5:30) matching user's local PC clock."""
     return datetime.utcnow() + timedelta(hours=5, minutes=30)
-
-
-def persist_nimblevision_history(device_id: str, readings: list[dict]) -> None:
-    """Append source API readings once, without replacing or deleting prior records."""
-    if not readings:
-        return
-    conn = sqlite3.connect(DB_PATH, timeout=30)
-    try:
-        for reading in readings:
-            if not isinstance(reading, dict):
-                continue
-            source_timestamp = str(reading.get("timestamp") or "")
-            payload_json = json.dumps(reading, separators=(",", ":"), ensure_ascii=False, sort_keys=True)
-            payload_hash = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
-            conn.execute(
-                "INSERT OR IGNORE INTO nimblevision_history (device_id, source_timestamp, payload_hash, payload_json, received_at) VALUES (?, ?, ?, ?, ?)",
-                (str(device_id), source_timestamp, payload_hash, payload_json, datetime.utcnow().isoformat(timespec="microseconds") + "Z"),
-            )
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def _ensure_motor_run_state_table(cursor: sqlite3.Cursor) -> None:
@@ -424,11 +402,6 @@ async def get_telemetry(
             })
             if resp.status_code == 200:
                 res_data = resp.json()
-                source_readings = res_data[:200] if isinstance(res_data, list) else ([res_data] if isinstance(res_data, dict) and res_data else [])
-                try:
-                    persist_nimblevision_history(target_device_id, source_readings)
-                except Exception as persist_error:
-                    print(f"Nimblevision history save error ({target_device_id}): {persist_error}")
                 if isinstance(res_data, list) and len(res_data) > 0:
                     raw = res_data[0]
                     # Process chronological history (oldest first, up to 200 entries)
@@ -686,12 +659,7 @@ async def get_telemetry(
                 sum(1 for v in live_m_statuses.values() if v == "ON"),
                 sum(1 for v in live_m_statuses.values() if v == "TRIP"),
                 op_mode_live,
-                json.dumps({
-                    "motor_statuses": live_m_statuses,
-                    "mfm_meters": live_mfms,
-                    "nimblevision_timestamp": raw_ts or None,
-                    "electrical_timestamp": latest_elec_ist,
-                })
+                json.dumps({"motor_statuses": live_m_statuses, "mfm_meters": live_mfms})
             ))
             conn.commit()
         conn.close()
@@ -1021,18 +989,6 @@ def init_persistent_db():
                 raw_json TEXT
             )
         """)
-        cursor.execute("""
-            CREATE TABLE IF NOT EXISTS nimblevision_history (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                device_id TEXT NOT NULL,
-                source_timestamp TEXT NOT NULL DEFAULT '',
-                payload_hash TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                received_at TEXT NOT NULL,
-                UNIQUE(device_id, source_timestamp, payload_hash)
-            )
-        """)
-        cursor.execute("CREATE INDEX IF NOT EXISTS idx_nimblevision_history_device_time ON nimblevision_history(device_id, source_timestamp DESC)")
         conn.commit()
         ensure_electrical_storage(conn)
 
@@ -2088,85 +2044,6 @@ async def get_telemetry_reports(
         cursor.execute(query, params)
         rows = cursor.fetchall()
 
-        # Prefer append-only source API rows for motor and water history. Keep
-        # legacy report rows before the source-table cutover so old reports remain visible.
-        nv_query = "SELECT id, device_id, source_timestamp, payload_json FROM nimblevision_history WHERE source_timestamp <> ''"
-        nv_params = []
-        if device_id and device_id.lower() != "all":
-            short_id = device_id[-10:] if len(device_id) >= 6 else device_id
-            nv_query += " AND (device_id = ? OR device_id LIKE ?)"
-            nv_params.extend([device_id, f"%{short_id}"])
-        if cutoff_dt:
-            nv_query += " AND source_timestamp >= ?"
-            nv_params.append(cutoff_dt.strftime("%Y-%m-%d %H:%M:%S"))
-        if end_date:
-            try:
-                nv_end = datetime.fromisoformat(end_date.replace("Z", "")).strftime("%Y-%m-%d 23:59:59")
-                nv_query += " AND source_timestamp <= ?"
-                nv_params.append(nv_end)
-            except Exception:
-                pass
-        nv_query += " ORDER BY source_timestamp DESC LIMIT 1000"
-        nv_rows = cursor.execute(nv_query, nv_params).fetchall()
-        source_motor_map = {
-            "350435032683868": [("M1_60_HP", "current_1", "voltage_4"), ("M2_75_HP", "current_2", "voltage_5"), ("M3_60_HP", "current_3", "voltage_6"), ("M4", "current_4", "voltage_7"), ("M5", "low_pressure", "voltage_8")],
-            "350435032680674": [("M1_40_HP", "current_1", "voltage_4"), ("M2_30_HP", "current_2", "voltage_5")],
-            "350435032689659": [("M1_40_HP", "current_1", "voltage_4"), ("M2_30_HP", "current_2", "voltage_5")],
-            "350435032681912": [("M1_30_HP", "current_1", "voltage_4"), ("M2_30_HP", "current_2", "voltage_5")],
-        }
-        source_rows = []
-        for source_id, source_device, source_time, payload_json in nv_rows:
-            try:
-                payload = json.loads(payload_json)
-            except Exception:
-                continue
-            if not isinstance(payload, dict):
-                continue
-            source_device = str(source_device)
-            motor_statuses = {}
-            for motor_name, run_key, trip_key in source_motor_map.get(source_device, []):
-                if run_key not in payload and trip_key not in payload:
-                    continue
-                is_tripped = parse_trip(payload.get(trip_key))
-                is_running = parse_run(payload.get(run_key)) and not is_tripped
-                motor_statuses[motor_name] = "TRIP" if is_tripped else "ON" if is_running else "OFF"
-            running_count = sum(status == "ON" for status in motor_statuses.values())
-            tripped_count = sum(status == "TRIP" for status in motor_statuses.values())
-            water_level = parse_water_level(payload.get("water_level")) if payload.get("water_level") is not None else None
-            source_json = json.dumps({
-                "motor_statuses": motor_statuses,
-                "mfm_meters": [],
-                "nimblevision_timestamp": source_time,
-            })
-            source_rows.append((
-                f"nv-{source_id}", source_device, source_time, water_level,
-                None, None, None, None, None, None, None, None, None,
-                running_count if motor_statuses else None,
-                tripped_count if motor_statuses else None,
-                "TRIP" if tripped_count else None,
-                source_json,
-            ))
-        if source_rows:
-            def motor_signature(raw_json):
-                try:
-                    parsed = json.loads(raw_json or "{}")
-                    statuses = parsed.get("motor_statuses", {}) if isinstance(parsed, dict) else {}
-                    return tuple(sorted(statuses.items())) if isinstance(statuses, dict) else ()
-                except Exception:
-                    return ()
-
-            source_signatures = {
-                (str(row[1]), str(row[2]), row[3], motor_signature(row[16]))
-                for row in source_rows
-            }
-            legacy_rows = [
-                row for row in rows
-                if (str(row[1]), str(row[2]), row[3], motor_signature(row[16])) not in source_signatures
-            ]
-            rows = source_rows + legacy_rows
-            rows.sort(key=lambda row: report_local_time(row[2]) or datetime.min, reverse=True)
-            rows = rows[:1000]
-
         # Build report electrical values from the original staging/archive rows.
         # telemetry_postings is retained for motor and water snapshots and as a
         # historical record; its copied electrical columns are not authoritative.
@@ -2247,10 +2124,7 @@ async def get_telemetry_reports(
 
             if not isinstance(rj, dict):
                 rj = {}
-            nimblevision_timestamp = rj.get("nimblevision_timestamp")
-            electrical_timestamp = rj.get("electrical_timestamp")
             dev_id = str(r[1] or "")
-            is_nimble_source_row = str(r[0]).startswith("nv-")
             old_mfm_rows = rj.get("mfm_meters", [])
             if not isinstance(old_mfm_rows, list):
                 old_mfm_rows = []
@@ -2282,15 +2156,9 @@ async def get_telemetry_reports(
                             "kwh": source_payload.get("kwh"),
                             "pf_avg": source_payload.get("pf_avg"),
                             "freq": source_payload.get("freq"),
-                            "source_timestamp": source_dt.strftime("%Y-%m-%d %H:%M:%S.%f").rstrip("0").rstrip("."),
                         })
-                if direct_mfm_meters or is_nimble_source_row:
+                if direct_mfm_meters:
                     mfm_meters = direct_mfm_meters
-                    electrical_timestamps = [
-                        f"MFM {meter['meter_id']}: {meter['source_timestamp']}"
-                        for meter in mfm_meters if meter.get("source_timestamp")
-                    ]
-                    electrical_timestamp = "; ".join(electrical_timestamps) or None
                 numeric_values = {
                     key: [meter[key] for meter in mfm_meters if isinstance(meter.get(key), (int, float))]
                     for key in ("v_ll", "v_ln", "i_avg", "total_kw", "kwh", "pf_avg", "freq")
@@ -2302,7 +2170,7 @@ async def get_telemetry_reports(
                 values_kwh = numeric_values["kwh"]
                 values_pf = numeric_values["pf_avg"]
                 values_freq = numeric_values["freq"]
-                if direct_mfm_meters or is_nimble_source_row:
+                if direct_mfm_meters:
                     r = list(r)
                     r[6] = round(sum(values_vln) / len(values_vln), 1) if values_vln else None
                     r[7] = round(sum(values_vll) / len(values_vll), 1) if values_vll else None
@@ -2316,8 +2184,6 @@ async def get_telemetry_reports(
                 "id": r[0],
                 "device_id": r[1],
                 "timestamp": r[2],
-                "nimblevision_timestamp": nimblevision_timestamp,
-                "electrical_timestamp": electrical_timestamp,
                 "water_level_pct": r[3],
                 "water_depth_m": r[4],
                 "current_volume_l": r[5],

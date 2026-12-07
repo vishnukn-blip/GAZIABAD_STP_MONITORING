@@ -132,7 +132,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
     });
 
     const headers = [
-      'Posting ID', 'Device ID', 'Timestamp', 'NimbleVision Timestamp', 'Electrical Timestamp', 'Water Level (%)', 'Water Depth (m)',
+      'Posting ID', 'Device ID', 'Timestamp', 'Water Level (%)', 'Water Depth (m)',
       'Volume (L)', 'Voltage LL (V)', 'Current Avg (A)',
       'Power (kW)', 'Energy (kWh)', 'Power Factor', 'Frequency (Hz)',
       'Motors Active Count', 'Motors Tripped Count', 'Operating Mode',
@@ -158,8 +158,6 @@ export const ReportView: React.FC<ReportViewProps> = ({
         p.id,
         `"${p.device_id}"`,
         `"${p.timestamp}"`,
-        `"${p.nimblevision_timestamp || ''}"`,
-        `"${p.electrical_timestamp || ''}"`,
         p.water_level_pct,
         p.water_depth_m,
         p.current_volume_l,
@@ -829,7 +827,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
                 {/* Row 1: Excel Category Groups */}
                 <tr style={{ background: '#F1F5F9', color: '#0F172A', fontWeight: 800, textTransform: 'uppercase', borderBottom: '1px solid #CBD5E1', position: 'sticky', top: 0, zIndex: 3 }}>
                   <th rowSpan={2} style={{ padding: '10px 12px', borderRight: '1px solid #CBD5E1', borderBottom: '2px solid #CBD5E1', verticalAlign: 'middle' }}>Posting ID</th>
-                  <th rowSpan={2} style={{ padding: '10px 12px', borderRight: '1px solid #CBD5E1', borderBottom: '2px solid #CBD5E1', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>Database Timestamp<br /><span style={{ fontSize: '9px', fontWeight: 500, textTransform: 'none' }}>Source times shown below when saved</span></th>
+                  <th rowSpan={2} style={{ padding: '10px 12px', borderRight: '1px solid #CBD5E1', borderBottom: '2px solid #CBD5E1', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>Timestamp</th>
                   <th rowSpan={2} style={{ padding: '10px 12px', borderRight: '1px solid #CBD5E1', borderBottom: '2px solid #CBD5E1', verticalAlign: 'middle', textAlign: 'right' }}>Water Level (%)</th>
                   <th rowSpan={2} style={{ padding: '10px 12px', borderRight: '1px solid #CBD5E1', borderBottom: '2px solid #CBD5E1', verticalAlign: 'middle', textAlign: 'right' }}>Water Depth (m)</th>
                   
@@ -994,10 +992,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
                         #{p.id || (idx + 1)}
                       </td>
                       <td style={{ padding: '8px 12px', fontWeight: 700, color: '#0F172A', whiteSpace: 'nowrap', borderRight: '1px solid #CBD5E1' }}>
-                        <div>{p.timestamp}</div>
-                        <div style={{ marginTop: 3, fontSize: 9, lineHeight: 1.4, color: '#64748B', fontWeight: 500 }}>
-                          NV: {p.nimblevision_timestamp || '—'}<br />Electrical: {p.electrical_timestamp || '—'}
-                        </div>
+                        {p.timestamp}
                       </td>
                       <td style={{ padding: '8px 12px', fontWeight: 800, color: '#0284C7', textAlign: 'right', borderRight: '1px solid #CBD5E1' }}>
                         {p.water_level_pct != null ? `${p.water_level_pct}%` : '—'}
