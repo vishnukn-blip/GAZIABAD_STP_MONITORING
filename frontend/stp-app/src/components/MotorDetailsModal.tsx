@@ -35,6 +35,13 @@ export const MotorDetailsModal: React.FC<MotorDetailsModalProps> = ({ motor, tan
   });
   const [showLogForm, setShowLogForm] = useState(false);
   const [isUnderMaintenance, setIsUnderMaintenance] = useState(false);
+  const [runtimeNow, setRuntimeNow] = useState(Date.now());
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const timer = window.setInterval(() => setRuntimeNow(Date.now()), 10000);
+    return () => window.clearInterval(timer);
+  }, [isOpen]);
 
   const rawMotorName = motor?.name || motor?.motor_name || 'MOTOR_1';
   const activeDeviceId = motor?.device_id;
@@ -42,10 +49,17 @@ export const MotorDetailsModal: React.FC<MotorDetailsModalProps> = ({ motor, tan
   const isRunning = motor?.is_running ?? true;
   const isTripped = motor?.is_tripped ?? false;
 
-  // Mock calculated continuous run time for hardcoded demo (e.g. 5.5 hours)
-  const currentRunHours = isRunning ? 5.5 : 0;
+  const runStartedAt = motor?.run_started_at;
+  const runStartedMs = typeof runStartedAt === 'string'
+    ? new Date(runStartedAt.includes('T') ? runStartedAt : runStartedAt.replace(' ', 'T')).getTime()
+    : NaN;
+  const currentRunHours = !isRunning
+    ? 0
+    : Number.isFinite(runStartedMs)
+      ? Math.round((Math.max(0, runtimeNow - runStartedMs) / 3600000) * 10) / 10
+      : null;
   const maxLimit = specs.max_continuous_hours || 8;
-  const runPercentage = Math.min(100, Math.round((currentRunHours / maxLimit) * 100));
+  const runPercentage = Math.min(100, Math.round(((currentRunHours ?? 0) / maxLimit) * 100));
 
   let riskLevel: 'normal' | 'warning' | 'critical' = 'normal';
   if (runPercentage >= 100) riskLevel = 'critical';
@@ -428,7 +442,7 @@ export const MotorDetailsModal: React.FC<MotorDetailsModalProps> = ({ motor, tan
                 {/* Progress Bar */}
                 <div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: 700, marginBottom: '6px' }}>
-                    <span>Current Run: {currentRunHours} Hours</span>
+                    <span>Current Run: {currentRunHours ?? '—'} Hours</span>
                     <span>Max Allowed: {maxLimit} Hours</span>
                   </div>
                   <div style={{ height: '10px', background: '#E2E8F0', borderRadius: '6px', overflow: 'hidden' }}>

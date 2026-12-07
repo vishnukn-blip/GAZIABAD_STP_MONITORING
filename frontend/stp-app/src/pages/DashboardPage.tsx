@@ -284,7 +284,13 @@ const TankCard: React.FC<TankCardProps> = ({ tankLayout, telemetry, index, onSel
           const isManualRunning = isMotorActive && (isPlantManual || (!isRawRunning && motorAmp > 0.05));
           const isAutoRunning = isMotorActive && !isManualRunning;
           const isRunning = isAutoRunning || isManualRunning;
-          const motorObj = { ...motor, motor_name: motorDisplayName, is_running: isRunning, is_tripped: isTripped };
+          const motorObj = {
+            ...motor,
+            motor_name: motorDisplayName,
+            is_running: isRunning,
+            is_tripped: isTripped,
+            run_started_at: telemetry?.motor_run_started_at?.[motor.run_param_key]
+          };
 
           const badgeBg = isTripped ? '#FEF2F2' : isAutoRunning ? '#ECFDF5' : isManualRunning ? '#FFF7ED' : '#F8FAFC';
           const badgeBorder = isTripped ? '#FCA5A5' : isAutoRunning ? '#A7F3D0' : isManualRunning ? '#FFEDD5' : '#CBD5E1';
