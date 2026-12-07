@@ -388,13 +388,60 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
     return unit ? `${formatted} ${unit}` : formatted;
   };
 
+  // The normal telemetry API stores active power and power factor, but may not
+  // provide kVA/kVAR. Derive their magnitudes for display without writing them
+  // back to the database. A PF of zero or missing input stays unavailable.
+  const finiteNumber = (value: unknown): number | undefined => {
+    if (value === null || value === undefined || value === '') return undefined;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  };
+  const derivePhasePower = (kwInput: unknown, pfInput: unknown, kvaInput: unknown, kvarInput: unknown, voltageInput: unknown, currentInput: unknown) => {
+    const kw = finiteNumber(kwInput);
+    const pf = finiteNumber(pfInput);
+    const suppliedKva = finiteNumber(kvaInput);
+    const suppliedKvar = finiteNumber(kvarInput);
+    const voltage = finiteNumber(voltageInput);
+    const current = finiteNumber(currentInput);
+    const kva = suppliedKva === undefined ? (
+      voltage !== undefined && current !== undefined
+        ? Math.abs(voltage * current) / 1000
+        : kw !== undefined && pf !== undefined && Math.abs(pf) > 0 && Math.abs(pf) <= 1
+          ? Math.abs(kw) / Math.abs(pf)
+          : undefined
+    ) : Math.abs(suppliedKva);
+    const kvar = suppliedKvar === undefined ? (
+      kva !== undefined && kw !== undefined
+        ? Math.sqrt(Math.max(0, kva * kva - kw * kw))
+        : undefined
+    ) : Math.abs(suppliedKvar);
+    return { kva, kvar };
+  };
+  const phasePower = [
+    derivePhasePower(telemetry.kw1, telemetry.pf1 ?? telemetry.pf_avg, telemetry.kva1, telemetry.kvar1, telemetry.v1n, telemetry.i1),
+    derivePhasePower(telemetry.kw2, telemetry.pf2 ?? telemetry.pf_avg, telemetry.kva2, telemetry.kvar2, telemetry.v2n, telemetry.i2),
+    derivePhasePower(telemetry.kw3, telemetry.pf3 ?? telemetry.pf_avg, telemetry.kva3, telemetry.kvar3, telemetry.v3n, telemetry.i3)
+  ];
+  const sumCompletePhases = (key: 'kva' | 'kvar'): number | undefined => {
+    const values = phasePower.map((phase) => phase[key]);
+    return values.every((value): value is number => value !== undefined)
+      ? values.reduce((sum, value) => sum + value, 0)
+      : undefined;
+  };
+  const suppliedTotalKva = finiteNumber(telemetry.total_kva);
+  const suppliedTotalKvar = finiteNumber(telemetry.total_kvar);
+  const totalKva = suppliedTotalKva !== undefined ? Math.abs(suppliedTotalKva) : sumCompletePhases('kva');
+  const totalKvar = suppliedTotalKvar !== undefined
+    ? Math.abs(suppliedTotalKvar)
+    : sumCompletePhases('kvar');
+
   const voltageStatus = getVoltageStatus(telemetry.v_ll ?? 0.0);
 
   const electricalStats = {
     loadCurrent: { value: telemetry.i_avg, unit: 'A', label: 'REAL-TIME PHASE CURRENT' },
     supplyVoltage: { value: telemetry.v_ll, unit: 'V', label: 'PHASE-TO-PHASE RMS' },
     realPower: { value: telemetry.total_kw, unit: 'kW', label: 'ACTIVE LOAD UTILIZATION' },
-    reactivePower: { value: telemetry.total_kvar, unit: 'kVAR', label: 'LAGGING REACTIVE DEMAND' },
+    reactivePower: { value: totalKvar, unit: 'kVAR', label: 'REACTIVE POWER MAGNITUDE' },
     powerFactor: { value: telemetry.pf_avg ?? 0.0, label: 'SYSTEM EFFICIENCY (PF)', status: (telemetry.pf_avg > 0 && telemetry.pf_avg < 0.85 ? 'WARNING' : 'NORMAL') },
     totalEnergy: { value: telemetry.kwh, unit: 'kWh', label: 'CUMULATIVE USAGE' }
   };
@@ -429,18 +476,18 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
       total: formatElectricalValue(telemetry.total_kw, 2, 'kW')
     },
     {
-      parameter: 'Reactive Power',
-      r: formatElectricalValue(telemetry.kvar1, 2, 'kVAR'),
-      y: formatElectricalValue(telemetry.kvar2, 2, 'kVAR'),
-      b: formatElectricalValue(telemetry.kvar3, 2, 'kVAR'),
-      total: formatElectricalValue(telemetry.total_kvar, 2, 'kVAR')
+      parameter: 'Reactive Power (magnitude)',
+      r: formatElectricalValue(phasePower[0].kvar, 2, 'kVAR'),
+      y: formatElectricalValue(phasePower[1].kvar, 2, 'kVAR'),
+      b: formatElectricalValue(phasePower[2].kvar, 2, 'kVAR'),
+      total: formatElectricalValue(totalKvar, 2, 'kVAR')
     },
     {
       parameter: 'Apparent Power',
-      r: formatElectricalValue(telemetry.kva1, 2, 'kVA'),
-      y: formatElectricalValue(telemetry.kva2, 2, 'kVA'),
-      b: formatElectricalValue(telemetry.kva3, 2, 'kVA'),
-      total: formatElectricalValue(telemetry.total_kva, 2, 'kVA')
+      r: formatElectricalValue(phasePower[0].kva, 2, 'kVA'),
+      y: formatElectricalValue(phasePower[1].kva, 2, 'kVA'),
+      b: formatElectricalValue(phasePower[2].kva, 2, 'kVA'),
+      total: formatElectricalValue(totalKva, 2, 'kVA')
     },
     {
       parameter: 'Power Factor',
