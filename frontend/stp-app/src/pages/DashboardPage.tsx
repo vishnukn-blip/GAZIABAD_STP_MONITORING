@@ -24,6 +24,7 @@ const POLL_INTERVAL = 5000;
 interface TankCardProps {
   tankLayout: DeviceLayout['tanks'][0];
   telemetry: TankTelemetry | null;
+  motorRunStartedAt?: Record<string, string>;
   index: number;
   total: number;
   onSelectMotor?: (motor: any, tankName: string) => void;
@@ -31,7 +32,7 @@ interface TankCardProps {
   deviceId?: string;
 }
 
-const TankCard: React.FC<TankCardProps> = ({ tankLayout, telemetry, index, onSelectMotor, selectedStatus, deviceId }) => {
+const TankCard: React.FC<TankCardProps> = ({ tankLayout, telemetry, motorRunStartedAt, index, onSelectMotor, selectedStatus, deviceId }) => {
   const level = telemetry?.water_level_percent ?? 0;
   const capacity = tankLayout.capacity_liters || 8000000;
   const totalDepthMeters = (tankLayout as any).depth_meters ||
@@ -289,7 +290,7 @@ const TankCard: React.FC<TankCardProps> = ({ tankLayout, telemetry, index, onSel
             motor_name: motorDisplayName,
             is_running: isRunning,
             is_tripped: isTripped,
-            run_started_at: telemetry?.motor_run_started_at?.[motor.run_param_key]
+            run_started_at: motorRunStartedAt?.[motor.run_param_key]
           };
 
           const badgeBg = isTripped ? '#FEF2F2' : isAutoRunning ? '#ECFDF5' : isManualRunning ? '#FFF7ED' : '#F8FAFC';
@@ -1532,6 +1533,7 @@ const DashboardPage: React.FC = () => {
                                 key={tank.id}
                                 tankLayout={tank}
                                 telemetry={tankTelemetry}
+                                motorRunStartedAt={telemetry?.motor_run_started_at}
                                 index={idx}
                                 total={layout.tanks.length}
                                 onSelectMotor={(m, tName) => setSelectedMotorModal({ motor: m, tankName: tName })}
