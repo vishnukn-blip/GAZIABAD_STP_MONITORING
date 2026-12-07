@@ -1,5 +1,6 @@
 """Standalone STP device inactivity email alert checker for cron."""
 
+import html
 import json
 import os
 import smtplib
@@ -64,6 +65,22 @@ def send_mail(subject: str, body: str) -> None:
     msg["From"] = SMTP_USER
     msg["To"] = ", ".join(RECIPIENTS)
     msg.set_content(body)
+
+    is_recovery = subject.startswith("[STP RECOVERED]")
+    badge_text = "DEVICE RECOVERED" if is_recovery else "DEVICE OFFLINE"
+    badge_bg = "#dcfce7" if is_recovery else "#fee2e2"
+    badge_fg = "#166534" if is_recovery else "#b91c1c"
+    html_body = f"""<!doctype html>
+<html>
+  <body style="margin:0;padding:24px;background:#f3f4f6;font-family:Arial,Helvetica,sans-serif;color:#1f2937;">
+    <div style="max-width:680px;margin:0 auto;padding:24px;background:#ffffff;border:1px solid #e5e7eb;border-radius:8px;">
+      <span style="display:inline-block;padding:6px 12px;background:{badge_bg};color:{badge_fg};border-radius:999px;font-size:12px;font-weight:bold;letter-spacing:.4px;">{badge_text}</span>
+      <h2 style="margin:18px 0 12px;font-size:20px;">{html.escape(subject)}</h2>
+      <pre style="margin:0;white-space:pre-wrap;overflow-wrap:anywhere;font:14px/1.6 Arial,Helvetica,sans-serif;color:#374151;">{html.escape(body)}</pre>
+    </div>
+  </body>
+</html>"""
+    msg.add_alternative(html_body, subtype="html")
 
     ctx = ssl.create_default_context()
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ctx, timeout=20) as srv:
