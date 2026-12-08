@@ -1803,7 +1803,7 @@ async def get_electrical_telemetry_history(
         start_utc = range_start.replace(tzinfo=ist_tz).astimezone(timezone.utc)
         end_utc = range_end.replace(tzinfo=ist_tz).astimezone(timezone.utc)
         rows = query_nimble_db(
-            """SELECT recorded_at, v_avg_ln, v12, v23, v31, i1, i2, i3
+            """SELECT recorded_at, v_avg_ln, v_avg_ll, v12, v23, v31, i1, i2, i3, i_avg
                FROM mfm376_logs
                WHERE device_id = %s AND recorded_at >= %s AND recorded_at < %s
                ORDER BY recorded_at ASC""",
@@ -1817,8 +1817,8 @@ async def get_electrical_telemetry_history(
             samples.append({
                 "timestamp": recorded_at.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S.%f"),
                 "v1n": row.get("v_avg_ln"), "v2n": row.get("v_avg_ln"), "v3n": row.get("v_avg_ln"),
-                "v12": row.get("v12"), "v23": row.get("v23"), "v31": row.get("v31"),
-                "i1": row.get("i1"), "i2": row.get("i2"), "i3": row.get("i3"),
+                "v12": row.get("v12"), "v23": row.get("v23"), "v31": row.get("v31"), "v_ll": row.get("v_avg_ll"),
+                "i1": row.get("i1"), "i2": row.get("i2"), "i3": row.get("i3"), "i_avg": row.get("i_avg"),
             })
         return {"status": "success", "device_id": device_id, "meter_id": meter_id, "samples": samples}
 
@@ -1857,8 +1857,8 @@ async def get_electrical_telemetry_history(
                 samples.append({
                     "timestamp": stamp.strftime("%Y-%m-%d %H:%M:%S.%f"),
                     "v1n": payload_data.get("v1n"), "v2n": payload_data.get("v2n"), "v3n": payload_data.get("v3n"),
-                    "v12": payload_data.get("v12"), "v23": payload_data.get("v23"), "v31": payload_data.get("v31"),
-                    "i1": payload_data.get("i1"), "i2": payload_data.get("i2"), "i3": payload_data.get("i3"),
+                    "v12": payload_data.get("v12"), "v23": payload_data.get("v23"), "v31": payload_data.get("v31"), "v_ll": (payload_data.get("v_ll") if payload_data.get("v_ll") is not None else payload_data.get("v_avg_ll")),
+                    "i1": payload_data.get("i1"), "i2": payload_data.get("i2"), "i3": payload_data.get("i3"), "i_avg": payload_data.get("i_avg"),
                 })
             except (TypeError, ValueError, json.JSONDecodeError):
                 continue
