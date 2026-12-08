@@ -52,6 +52,16 @@ def ensure_electrical_storage(conn: sqlite3.Connection) -> None:
                 """)
                 conn.execute(f"DROP TABLE {legacy_name}")
 
+        # Normalize old UTC ISO values and new writes to a single IST wall-clock format.
+        for row_id, updated_at in conn.execute(
+            "SELECT id, updated_at FROM electrical_telemetry WHERE updated_at IS NOT NULL AND updated_at <> ''"
+        ).fetchall():
+            parsed_utc = _parse_received_at(updated_at)
+            updated_ist = parsed_utc.astimezone(timezone(IST_OFFSET)).replace(tzinfo=None)
+            normalized = updated_ist.isoformat(sep=" ", timespec="microseconds")
+            if normalized != updated_at:
+                conn.execute("UPDATE electrical_telemetry SET updated_at = ? WHERE id = ?", (normalized, row_id))
+
         conn.execute("CREATE INDEX IF NOT EXISTS idx_electrical_telemetry_latest ON electrical_telemetry(device_id, meter_id, updated_at DESC, id DESC)")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS electrical_history (
@@ -86,17 +96,18 @@ def _parse_received_at(value: str) -> datetime:
         cleaned = cleaned[:-1] + "+00:00"
     parsed = datetime.fromisoformat(cleaned)
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        # Naive timestamps in these tables are stored as IST wall-clock values.
+        parsed = parsed.replace(tzinfo=timezone(IST_OFFSET))
     return parsed.astimezone(timezone.utc)
 
 
-def _current_ist_midnight_utc(now_utc: Optional[datetime] = None) -> datetime:
+def _current_ist_midnight(now_utc: Optional[datetime] = None) -> datetime:
     now_utc = now_utc or datetime.now(timezone.utc)
     if now_utc.tzinfo is None:
         now_utc = now_utc.replace(tzinfo=timezone.utc)
-    now_ist = now_utc.astimezone(timezone(IST_OFFSET))
-    midnight_ist = now_ist.replace(hour=0, minute=0, second=0, microsecond=0)
-    return midnight_ist.astimezone(timezone.utc)
+    return now_utc.astimezone(timezone(IST_OFFSET)).replace(
+        hour=0, minute=0, second=0, microsecond=0, tzinfo=None
+    )
 
 
 def archive_pending_electrical_data(
@@ -105,7 +116,7 @@ def archive_pending_electrical_data(
     batch_size: int = 1000,
 ) -> int:
     """Archive all completed-IST-day readings; retain staging rows until copy verifies."""
-    cutoff_utc = _current_ist_midnight_utc(now_utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    cutoff_ist = _current_ist_midnight(now_utc).isoformat(sep=" ", timespec="microseconds")
     conn = sqlite3.connect(db_path, timeout=30)
     archived_total = 0
     try:
@@ -118,7 +129,7 @@ def archive_pending_electrical_data(
                 WHERE updated_at IS NOT NULL AND updated_at <> '' AND updated_at < ?
                 ORDER BY updated_at, id
                 LIMIT ?
-            """, (cutoff_utc, batch_size)).fetchall()
+            """, (cutoff_ist, batch_size)).fetchall()
             if not rows:
                 conn.commit()
                 break

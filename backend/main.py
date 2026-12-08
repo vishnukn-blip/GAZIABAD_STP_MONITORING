@@ -561,7 +561,7 @@ async def get_telemetry(
                     try:
                         elec_by_meter[str(m_row_id)] = json.loads(m_row_json)
                         clean_u = str(m_upd_at).strip().rstrip("Z").replace(" ", "T").split("+")[0].split(".")[0]
-                        u_ist = (datetime.fromisoformat(clean_u) + timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+                        u_ist = datetime.fromisoformat(clean_u).strftime("%Y-%m-%d %H:%M:%S")
                         if latest_elec_ist is None or u_ist > latest_elec_ist:
                             latest_elec_ist = u_ist
                     except Exception:
@@ -696,7 +696,7 @@ async def get_telemetry(
                     try:
                         p_d = json.loads(p_json) if p_json else {}
                         i_v = float(p_d.get("i_avg") or p_d.get("i1") or 0.0)
-                        dt_u = datetime.strptime(str(upd_at).split(".")[0].replace("Z", ""), "%Y-%m-%dT%H:%M:%S") + timedelta(hours=5, minutes=30)
+                        dt_u = datetime.strptime(str(upd_at).split(".")[0].replace("T", " ").replace("Z", ""), "%Y-%m-%d %H:%M:%S")
                         hist_samples.setdefault(str(m_id), []).append((dt_u, i_v))
                     except Exception:
                         pass
@@ -1434,7 +1434,8 @@ async def receive_electrical_telemetry(
         data_dict["device_id"] = target_device
         data_dict["meter_id"] = target_meter
 
-        now_str = datetime.utcnow().isoformat() + "Z"
+        # Store the telemetry receive time as an IST wall-clock value.
+        now_str = get_local_now().isoformat(sep=" ", timespec="microseconds")
         conn = sqlite3.connect(DB_PATH)
         cursor = conn.cursor()
         
@@ -1731,13 +1732,15 @@ async def startup_event():
     asyncio.create_task(poll_stp_telemetry_postings_loop())
 
 def _is_elec_snapshot_stale(ts_str: Optional[str], max_age_seconds: int = 900) -> bool:
-    """Return True if an ISO UTC timestamp string from electrical_telemetry is older than max_age_seconds."""
+    """Return True if an IST electrical_telemetry timestamp is older than max_age_seconds."""
     if not ts_str:
         return True
     try:
-        clean = ts_str.strip().rstrip("Z").replace(" ", "T").split("+")[0]
+        clean = ts_str.strip().replace("Z", "+00:00")
         dt = datetime.fromisoformat(clean)
-        return (datetime.utcnow() - dt).total_seconds() > max_age_seconds
+        if dt.tzinfo is not None:
+            dt = dt.astimezone(timezone(timedelta(hours=5, minutes=30))).replace(tzinfo=None)
+        return (get_local_now() - dt).total_seconds() > max_age_seconds
     except Exception:
         return False
 
