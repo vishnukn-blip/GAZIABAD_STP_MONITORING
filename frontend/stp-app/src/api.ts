@@ -221,6 +221,28 @@ export const getElectricalTelemetry = async (deviceId: string, meterId?: string)
   return null;
 };
 
+export const getElectricalTelemetryHistory = async (
+  deviceId: string,
+  meterId: string,
+  timeRange: string,
+  startDate?: string,
+  endDate?: string
+): Promise<any[]> => {
+  try {
+    const params = new URLSearchParams({ meter_id: meterId, time_range: timeRange });
+    if (startDate) params.set('start_date', startDate);
+    if (endDate) params.set('end_date', endDate);
+    const { data } = await TelemetryAPI.get(
+      `/api/telemetry/electrical/${encodeURIComponent(deviceId)}/history?${params.toString()}`,
+      { timeout: 30000 }
+    );
+    return Array.isArray(data?.samples) ? data.samples : [];
+  } catch (error) {
+    console.warn(`Electrical history fetch notice for ${deviceId}:`, error);
+    throw error;
+  }
+};
+
 export const getElectricalMeters = async (deviceId: string): Promise<any> => {
   const plantMetersMap: Record<string, string[]> = {
     "350435032683868": ["2", "3", "4"],

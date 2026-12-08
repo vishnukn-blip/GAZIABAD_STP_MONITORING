@@ -3,7 +3,12 @@ import {
   Zap, Activity, Gauge, Cpu, RefreshCw, AlertTriangle, Layers,
   Calculator, Settings, TrendingUp, X
 } from 'lucide-react';
-import { getElectricalTelemetry, getElectricalMeters, getTariffConfig, saveTariffConfig } from '../api';
+import {
+  CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis
+} from 'recharts';
+import {
+  getElectricalTelemetry, getElectricalTelemetryHistory, getElectricalMeters, getTariffConfig, saveTariffConfig
+} from '../api';
 
 interface ElectricalParametersProps {
   deviceId?: string;
@@ -66,6 +71,70 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
   const [dataAtTime, setDataAtTime] = useState<string>(new Date().toLocaleTimeString('en-GB'));
   const [lastUpdated, setLastUpdated] = useState<string>('Telemetry Active');
   const [isFetching, setIsFetching] = useState<boolean>(false);
+  const [historyParameter, setHistoryParameter] = useState<'voltage_ln' | 'voltage_ll' | 'current'>('voltage_ln');
+  const [historyRange, setHistoryRange] = useState<'1h' | '24h' | '7d' | 'custom'>('24h');
+  const [historyStartDate, setHistoryStartDate] = useState<string>('');
+  const [historyEndDate, setHistoryEndDate] = useState<string>('');
+  const [historyRefresh, setHistoryRefresh] = useState<number>(0);
+  const [historySamples, setHistorySamples] = useState<any[]>([]);
+  const [historyLoading, setHistoryLoading] = useState<boolean>(false);
+  const [historyError, setHistoryError] = useState<string>('');
+
+  useEffect(() => {
+    if (!deviceId || (historyRange === 'custom' && (!historyStartDate || !historyEndDate))) {
+      setHistorySamples([]);
+      setHistoryLoading(false);
+      setHistoryError('');
+      return;
+    }
+    let active = true;
+    setHistoryLoading(true);
+    setHistoryError('');
+    setHistorySamples([]);
+    getElectricalTelemetryHistory(
+      deviceId,
+      selectedMeter,
+      historyRange,
+      historyRange === 'custom' ? historyStartDate : undefined,
+      historyRange === 'custom' ? historyEndDate : undefined
+    ).then((samples) => {
+      if (active) setHistorySamples(samples);
+    }).catch(() => {
+      if (active) setHistoryError('Could not load electrical history. Please retry.');
+    }).finally(() => {
+      if (active) setHistoryLoading(false);
+    });
+    return () => { active = false; };
+  }, [deviceId, selectedMeter, historyRange, historyStartDate, historyEndDate, historyRefresh]);
+
+  const historyParameterConfig = {
+    voltage_ln: { title: 'Phase Voltage', subtitle: 'PHASE TO NEUTRAL', unit: 'V', fields: ['v1n', 'v2n', 'v3n'], names: ['Phase R', 'Phase Y', 'Phase B'] },
+    voltage_ll: { title: 'Line Voltage', subtitle: 'PHASE TO PHASE', unit: 'V', fields: ['v12', 'v23', 'v31'], names: ['R–Y', 'Y–B', 'B–R'] },
+    current: { title: 'Phase Current', subtitle: 'PHASE CURRENT', unit: 'A', fields: ['i1', 'i2', 'i3'], names: ['Phase R', 'Phase Y', 'Phase B'] }
+  } as const;
+  const activeHistoryConfig = historyParameterConfig[historyParameter];
+  const historyLines = [
+    { key: activeHistoryConfig.fields[0], name: activeHistoryConfig.names[0], color: '#F43F5E' },
+    { key: activeHistoryConfig.fields[1], name: activeHistoryConfig.names[1], color: '#10B981' },
+    { key: activeHistoryConfig.fields[2], name: activeHistoryConfig.names[2], color: '#0EA5E9' }
+  ];
+  const historyChartData = historySamples.map((sample) => {
+    const timestamp = String(sample.timestamp || '').trim();
+    const isoTimestamp = timestamp.replace(' ', 'T');
+    const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(isoTimestamp);
+    const time = new Date(hasTimezone ? isoTimestamp : `${isoTimestamp}+05:30`).getTime();
+    return { ...sample, time };
+  }).filter((sample) => Number.isFinite(sample.time));
+  const formatHistoryAxis = (value: number) => new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    ...(historyRange === '7d' || historyRange === 'custom'
+      ? { day: '2-digit' as const, month: 'short' as const, hour: '2-digit' as const, minute: '2-digit' as const }
+      : { hour: '2-digit' as const, minute: '2-digit' as const })
+  }).format(new Date(value));
+  const formatHistoryTooltip = (value: number) => new Intl.DateTimeFormat('en-IN', {
+    timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true
+  }).format(new Date(value));
 
   useEffect(() => {
     const timer = setInterval(() => {
@@ -1219,6 +1288,108 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
           </table>
         </div>
       </div>
+
+      {/* Electrical reading history chart */}
+      <section style={{
+        marginTop: '24px',
+        background: '#FFFFFF',
+        borderRadius: '18px',
+        border: '1px solid #DCE6F1',
+        padding: '22px',
+        boxShadow: '0 8px 26px rgba(15, 23, 42, 0.05)'
+      }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '16px', flexWrap: 'wrap', marginBottom: '18px' }}>
+          <div>
+            <h3 style={{ display: 'flex', alignItems: 'center', gap: '9px', margin: 0, color: '#0F172A', fontSize: '18px', fontWeight: 850 }}>
+              <Activity size={20} color="#0284C7" /> ELECTRICAL HISTORY
+            </h3>
+            <p style={{ margin: '5px 0 0', color: '#64748B', fontSize: '12px' }}>
+              {deviceName} · Meter {selectedMeter} · {historyChartData.length.toLocaleString()} stored readings
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setHistoryRefresh((value) => value + 1)}
+            disabled={historyLoading}
+            aria-label="Refresh electrical history"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', border: '1px solid #CBD5E1', borderRadius: '10px', padding: '9px 12px', background: '#FFFFFF', color: '#334155', fontWeight: 700, cursor: historyLoading ? 'wait' : 'pointer' }}
+          >
+            <RefreshCw size={15} className={historyLoading ? 'spin' : ''} /> Refresh
+          </button>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px', alignItems: 'end', marginBottom: '18px' }}>
+          <label style={{ display: 'grid', gap: '6px', color: '#475569', fontSize: '11px', fontWeight: 800, letterSpacing: '0.04em' }}>
+            PARAMETER
+            <select value={historyParameter} onChange={(event) => setHistoryParameter(event.target.value as typeof historyParameter)} style={{ width: '100%', minHeight: '42px', border: '1px solid #CBD5E1', borderRadius: '9px', padding: '0 11px', color: '#0F172A', background: '#F8FAFC', fontWeight: 650 }}>
+              <option value="voltage_ln">Voltage · Phase to Neutral (V)</option>
+              <option value="voltage_ll">Voltage · Phase to Phase (V)</option>
+              <option value="current">Current · Phase Current (A)</option>
+            </select>
+          </label>
+          <label style={{ display: 'grid', gap: '6px', color: '#475569', fontSize: '11px', fontWeight: 800, letterSpacing: '0.04em' }}>
+            TIME RANGE
+            <select value={historyRange} onChange={(event) => setHistoryRange(event.target.value as typeof historyRange)} style={{ width: '100%', minHeight: '42px', border: '1px solid #CBD5E1', borderRadius: '9px', padding: '0 11px', color: '#0F172A', background: '#F8FAFC', fontWeight: 650 }}>
+              <option value="1h">Last hour</option>
+              <option value="24h">Last 24 hours</option>
+              <option value="7d">Last 7 days</option>
+              <option value="custom">Custom dates</option>
+            </select>
+          </label>
+          {historyRange === 'custom' && <>
+            <label style={{ display: 'grid', gap: '6px', color: '#475569', fontSize: '11px', fontWeight: 800, letterSpacing: '0.04em' }}>
+              FROM DATE
+              <input type="date" value={historyStartDate} max={historyEndDate || undefined} onChange={(event) => setHistoryStartDate(event.target.value)} style={{ width: '100%', minHeight: '42px', boxSizing: 'border-box', border: '1px solid #CBD5E1', borderRadius: '9px', padding: '0 11px', color: '#0F172A', background: '#F8FAFC', fontWeight: 650 }} />
+            </label>
+            <label style={{ display: 'grid', gap: '6px', color: '#475569', fontSize: '11px', fontWeight: 800, letterSpacing: '0.04em' }}>
+              TO DATE
+              <input type="date" value={historyEndDate} min={historyStartDate || undefined} onChange={(event) => setHistoryEndDate(event.target.value)} style={{ width: '100%', minHeight: '42px', boxSizing: 'border-box', border: '1px solid #CBD5E1', borderRadius: '9px', padding: '0 11px', color: '#0F172A', background: '#F8FAFC', fontWeight: 650 }} />
+            </label>
+          </>}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap', marginBottom: '8px' }}>
+          <div>
+            <div style={{ color: '#0F172A', fontSize: '15px', fontWeight: 800 }}>{activeHistoryConfig.title}</div>
+            <div style={{ color: '#64748B', fontSize: '10px', fontWeight: 750, letterSpacing: '0.06em', marginTop: '3px' }}>{activeHistoryConfig.subtitle} · IST</div>
+          </div>
+          <div style={{ display: 'flex', gap: '14px', flexWrap: 'wrap' }}>
+            {historyLines.map((line) => (
+              <span key={line.key} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: '#475569', fontSize: '12px', fontWeight: 650 }}>
+                <span style={{ width: '9px', height: '9px', borderRadius: '50%', background: line.color }} />{line.name}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        <div style={{ height: '330px', width: '100%' }}>
+          {historyError ? (
+            <div style={{ height: '100%', display: 'grid', placeItems: 'center', color: '#B91C1C', fontSize: '13px', fontWeight: 650 }}>{historyError}</div>
+          ) : historyLoading && historyChartData.length === 0 ? (
+            <div style={{ height: '100%', display: 'grid', placeItems: 'center', color: '#64748B', fontSize: '13px' }}>Loading stored readings…</div>
+          ) : historyRange === 'custom' && (!historyStartDate || !historyEndDate) ? (
+            <div style={{ height: '100%', display: 'grid', placeItems: 'center', color: '#64748B', fontSize: '13px' }}>Choose both dates to view the history.</div>
+          ) : historyChartData.length === 0 ? (
+            <div style={{ height: '100%', display: 'grid', placeItems: 'center', color: '#64748B', fontSize: '13px' }}>No stored readings for this meter and time range.</div>
+          ) : (
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={historyChartData} margin={{ top: 12, right: 18, bottom: 8, left: 8 }}>
+                <CartesianGrid stroke="#E2E8F0" strokeDasharray="3 4" vertical={false} />
+                <XAxis dataKey="time" type="number" scale="time" domain={['dataMin', 'dataMax']} tickFormatter={formatHistoryAxis} minTickGap={38} tick={{ fill: '#64748B', fontSize: 11 }} axisLine={{ stroke: '#CBD5E1' }} tickLine={false} />
+                <YAxis unit={` ${activeHistoryConfig.unit}`} width={72} tick={{ fill: '#64748B', fontSize: 11 }} axisLine={false} tickLine={false} domain={['auto', 'auto']} />
+                <Tooltip labelFormatter={(value) => formatHistoryTooltip(Number(value))} formatter={(value: any, name: any) => [`${Number(value).toFixed(2)} ${activeHistoryConfig.unit}`, String(name)]} contentStyle={{ border: '1px solid #CBD5E1', borderRadius: '10px', boxShadow: '0 8px 24px rgba(15,23,42,0.12)' }} />
+                <Legend verticalAlign="top" height={28} />
+                {historyLines.map((line) => (
+                  <Line key={line.key} type="linear" dataKey={line.key} name={line.name} stroke={line.color} strokeWidth={2.4} dot={false} activeDot={{ r: 4 }} connectNulls={false} isAnimationActive={false} />
+                ))}
+              </LineChart>
+            </ResponsiveContainer>
+          )}
+        </div>
+        <div style={{ borderTop: '1px solid #EEF2F7', paddingTop: '10px', color: '#64748B', fontSize: '11px' }}>
+          Every stored reading is plotted; no downsampling is applied.
+        </div>
+      </section>
 
       {/* ---------------------------------------------------- */}
       {/* TARIFF CONFIGURATION MODAL DIALOG                     */}

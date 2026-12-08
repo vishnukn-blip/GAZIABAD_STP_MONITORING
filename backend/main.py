@@ -1765,6 +1765,109 @@ async def _is_plc_motor_running(device_id: str, param_key: str) -> bool:
     return False
 
 
+@app.get("/api/telemetry/electrical/{device_id}/history")
+async def get_electrical_telemetry_history(
+    device_id: str,
+    meter_id: str = "2",
+    time_range: str = "24h",
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+):
+    """Return every stored electrical sample in the selected IST time window."""
+    ist_tz = timezone(timedelta(hours=5, minutes=30))
+    now_ist = datetime.now(ist_tz).replace(tzinfo=None)
+    if time_range == "1h":
+        range_start, range_end = now_ist - timedelta(hours=1), now_ist
+    elif time_range == "24h":
+        range_start, range_end = now_ist - timedelta(hours=24), now_ist
+    elif time_range == "7d":
+        range_start, range_end = now_ist - timedelta(days=7), now_ist
+    elif time_range == "custom":
+        try:
+            if not start_date or not end_date:
+                raise ValueError("Both custom dates are required")
+            range_start = datetime.strptime(start_date, "%Y-%m-%d")
+            range_end = datetime.strptime(end_date, "%Y-%m-%d") + timedelta(days=1)
+            if range_end <= range_start:
+                raise ValueError("End date must be on or after start date")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    else:
+        raise HTTPException(status_code=400, detail="time_range must be 1h, 24h, 7d, or custom")
+
+    start_sql = range_start.strftime("%Y-%m-%d %H:%M:%S.%f")
+    end_sql = range_end.strftime("%Y-%m-%d %H:%M:%S.%f")
+
+    if "98203928" in str(device_id):
+        # UTL electrical samples are stored in the connected NimbleVision database.
+        start_utc = range_start.replace(tzinfo=ist_tz).astimezone(timezone.utc)
+        end_utc = range_end.replace(tzinfo=ist_tz).astimezone(timezone.utc)
+        rows = query_nimble_db(
+            """SELECT recorded_at, v_avg_ln, v12, v23, v31, i1, i2, i3
+               FROM mfm376_logs
+               WHERE device_id = %s AND recorded_at >= %s AND recorded_at < %s
+               ORDER BY recorded_at ASC""",
+            ("98203928", start_utc, end_utc),
+        ) or []
+        samples = []
+        for row in rows:
+            recorded_at = _to_ist(row.get("recorded_at"))
+            if not recorded_at:
+                continue
+            samples.append({
+                "timestamp": recorded_at.replace(tzinfo=None).strftime("%Y-%m-%d %H:%M:%S.%f"),
+                "v1n": row.get("v_avg_ln"), "v2n": row.get("v_avg_ln"), "v3n": row.get("v_avg_ln"),
+                "v12": row.get("v12"), "v23": row.get("v23"), "v31": row.get("v31"),
+                "i1": row.get("i1"), "i2": row.get("i2"), "i3": row.get("i3"),
+            })
+        return {"status": "success", "device_id": device_id, "meter_id": meter_id, "samples": samples}
+
+    if not os.path.exists(DB_PATH):
+        return {"status": "success", "device_id": device_id, "meter_id": meter_id, "samples": []}
+
+    samples = []
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        cursor = conn.cursor()
+        short_id = device_id[-10:] if len(device_id) >= 6 else device_id
+        device_filter = "(device_id = ? OR device_id LIKE ?)"
+        device_params = (device_id, f"%{short_id}")
+        cursor.execute(
+            f"""SELECT updated_at, payload_json FROM electrical_telemetry
+                WHERE {device_filter} AND meter_id = ? AND updated_at >= ? AND updated_at < ?
+                ORDER BY updated_at ASC, id ASC""",
+            (*device_params, str(meter_id), start_sql, end_sql),
+        )
+        live_rows = cursor.fetchall()
+        cursor.execute(
+            f"""SELECT recorded_at, payload_json FROM electrical_history
+                WHERE {device_filter} AND meter_id = ? AND recorded_at >= ? AND recorded_at < ?
+                ORDER BY recorded_at ASC, id ASC""",
+            (*device_params, str(meter_id), start_sql, end_sql),
+        )
+        archived_rows = cursor.fetchall()
+        for timestamp, payload_json in [*archived_rows, *live_rows]:
+            if not payload_json:
+                continue
+            try:
+                payload_data = json.loads(payload_json)
+                stamp = datetime.fromisoformat(str(timestamp).replace("Z", "+00:00"))
+                if stamp.tzinfo is not None:
+                    stamp = stamp.astimezone(ist_tz).replace(tzinfo=None)
+                samples.append({
+                    "timestamp": stamp.strftime("%Y-%m-%d %H:%M:%S.%f"),
+                    "v1n": payload_data.get("v1n"), "v2n": payload_data.get("v2n"), "v3n": payload_data.get("v3n"),
+                    "v12": payload_data.get("v12"), "v23": payload_data.get("v23"), "v31": payload_data.get("v31"),
+                    "i1": payload_data.get("i1"), "i2": payload_data.get("i2"), "i3": payload_data.get("i3"),
+                })
+            except (TypeError, ValueError, json.JSONDecodeError):
+                continue
+        samples.sort(key=lambda item: item["timestamp"])
+    finally:
+        conn.close()
+    return {"status": "success", "device_id": device_id, "meter_id": meter_id, "samples": samples}
+
+
 @app.get("/api/telemetry/electrical/{device_id}")
 async def get_electrical_telemetry(device_id: str, meter_id: Optional[str] = None):
     m_id_str = str(meter_id or "2")
