@@ -1388,9 +1388,6 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
           {renderHistoryGraph('3-Phase Voltage', 'LINE-TO-LINE VOLTAGE', 'V', voltageLines)}
           {renderHistoryGraph('3-Phase Current', 'PHASE CURRENT', 'A', currentLines)}
         </div>
-        <div style={{ borderTop: '1px solid #EEF2F7', paddingTop: '10px', color: '#64748B', fontSize: '11px' }}>
-          Every stored reading is plotted; no downsampling is applied.
-        </div>
       </section>
 
       {/* ---------------------------------------------------- */}
