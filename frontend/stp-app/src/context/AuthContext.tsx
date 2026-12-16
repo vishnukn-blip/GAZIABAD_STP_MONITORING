@@ -34,6 +34,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const url = new URL(window.location.href);
     const ssoToken = url.searchParams.get('sso');
     if (!ssoToken) return;
+    const returnTo = url.searchParams.get('return_to');
 
     let cancelled = false;
     const verify = async () => {
@@ -50,6 +51,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           localStorage.setItem('stp_frappe_user', data.user);
           localStorage.setItem('stp_frappe_fullname', resolvedFullName);
           localStorage.setItem('stp_frappe_role', resolvedRole);
+          if (returnTo && (returnTo.startsWith('http://') || returnTo.startsWith('https://'))) {
+            localStorage.setItem('stp_sso_return_to', returnTo);
+          }
           setUsername(data.user);
           setFullName(resolvedFullName);
           setRole(resolvedRole);
@@ -58,6 +62,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         console.warn('SSO token verification failed:', err);
       } finally {
         url.searchParams.delete('sso');
+        url.searchParams.delete('return_to');
         window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
         if (!cancelled) {
           setSsoLoading(false);
@@ -103,15 +108,20 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   };
 
   const logout = async () => {
+    const returnTo = localStorage.getItem('stp_sso_return_to');
     try {
       await frappeLogout();
     } catch {}
     localStorage.removeItem('stp_frappe_user');
     localStorage.removeItem('stp_frappe_fullname');
     localStorage.removeItem('stp_frappe_role');
+    localStorage.removeItem('stp_sso_return_to');
     setUsername(null);
     setFullName(null);
     setRole(null);
+    if (returnTo && (returnTo.startsWith('http://') || returnTo.startsWith('https://'))) {
+      window.location.href = returnTo;
+    }
   };
 
   return (
