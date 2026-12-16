@@ -12,6 +12,7 @@ FastAPI fetches the device config from Frappe before calling Nimblevision.
 import os
 import time
 import json
+import secrets
 import sqlite3
 import httpx
 from fastapi import FastAPI, HTTPException, Query, Request, Response
@@ -1327,6 +1328,124 @@ async def get_config_users():
 async def save_config_users(users: list[dict]):
     save_persistent_data("users", users)
     return {"status": "success", "count": len(users)}
+
+
+# ── SSO Authentication Handoff ────────────────────────────────────────────────
+SSO_TOKEN_TTL_SECONDS = 60
+_SSO_TOKENS: dict[str, dict] = {}
+
+
+class AuthLoginRequest(BaseModel):
+    email: Optional[str] = None
+    username: Optional[str] = None
+    password: str
+
+
+def _resolve_user_role(identifier: str, user_record: Optional[dict] = None, home_page: Optional[str] = None) -> str:
+    lower_usr = identifier.lower().strip()
+    if "utl" in lower_usr:
+        return "water_quality"
+    if lower_usr in ("administrator", "admin") or home_page == "/app":
+        return "admin"
+    if user_record and user_record.get("role") in ("admin", "water_quality", "stp_admin"):
+        return user_record["role"]
+    return "stp_admin"
+
+
+def _prune_expired_sso_tokens(now: float) -> None:
+    expired = [tok for tok, entry in _SSO_TOKENS.items() if entry["expires_at"] <= now]
+    for tok in expired:
+        _SSO_TOKENS.pop(tok, None)
+
+
+@app.post("/api/auth/login")
+async def auth_login(payload: AuthLoginRequest):
+    identifier = (payload.email or payload.username or "").strip()
+    password = payload.password or ""
+    if not identifier or not password:
+        raise HTTPException(status_code=401, detail="Invalid credentials")
+
+    lower_id = identifier.lower()
+    users = get_persistent_data("users", DEFAULT_CENTRAL_USERS)
+    matched_user: Optional[dict] = None
+    for u in users:
+        u_name = str(u.get("name") or "").strip().lower()
+        u_email = str(u.get("email") or "").strip().lower()
+        if lower_id in (u_name, u_email) and lower_id:
+            matched_user = u
+            break
+
+    authenticated = False
+    frappe_full_name: Optional[str] = None
+    frappe_home_page: Optional[str] = None
+
+    if await _check_frappe_online():
+        try:
+            async with httpx.AsyncClient(timeout=2.5) as client:
+                resp = await client.post(
+                    f"{FRAPPE_BASE_URL}/api/method/login",
+                    json={"usr": identifier, "pwd": password},
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    authenticated = True
+                    frappe_full_name = data.get("full_name")
+                    frappe_home_page = data.get("home_page")
+        except Exception:
+            pass
+
+    if not authenticated:
+        if not matched_user or matched_user.get("enabled", 1) == 0:
+            raise HTTPException(status_code=401, detail="Invalid credentials")
+
+        expected_password = matched_user.get("password")
+        if expected_password is not None:
+            if password != str(expected_password):
+                raise HTTPException(status_code=401, detail="Invalid credentials")
+        else:
+            default_pw = os.getenv("STP_DEFAULT_USER_PASSWORD", "User@1234")
+            if password != default_pw:
+                raise HTTPException(status_code=401, detail="Invalid credentials")
+
+    resolved_username = (matched_user.get("name") or matched_user.get("email") or identifier) if matched_user else identifier
+    role = _resolve_user_role(resolved_username, matched_user, frappe_home_page)
+    fullname = frappe_full_name or (matched_user.get("full_name") if matched_user else None) or (
+        "UTL User" if role == "water_quality" else resolved_username
+    )
+
+    now = time.time()
+    _prune_expired_sso_tokens(now)
+    sso_token = secrets.token_urlsafe(32)
+    _SSO_TOKENS[sso_token] = {
+        "user": resolved_username,
+        "fullname": fullname,
+        "role": role,
+        "expires_at": now + SSO_TOKEN_TTL_SECONDS,
+    }
+
+    return {
+        "success": True,
+        "sso_token": sso_token,
+        "user": resolved_username,
+        "fullname": fullname,
+        "role": role,
+    }
+
+
+@app.get("/api/auth/verify-sso")
+async def verify_sso(token: str = Query(..., min_length=1)):
+    now = time.time()
+    _prune_expired_sso_tokens(now)
+    entry = _SSO_TOKENS.pop(token, None)
+    if not entry or entry["expires_at"] <= now:
+        raise HTTPException(status_code=401, detail="Invalid or expired SSO token")
+
+    return {
+        "valid": True,
+        "user": entry["user"],
+        "fullname": entry["fullname"],
+        "role": entry["role"],
+    }
 
 
 @app.get("/api/config/motor-specs")

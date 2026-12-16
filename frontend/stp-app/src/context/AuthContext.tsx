@@ -1,5 +1,7 @@
-import React, { createContext, useContext, useState, ReactNode } from 'react';
-import { frappeLogin, frappeLogout } from '../api';
+import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import { frappeLogin, frappeLogout, TelemetryAPI } from '../api';
+
+const inFlightSso = new Map<string, Promise<any>>();
 
 interface AuthContextType {
   username: string | null;
@@ -22,6 +24,52 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [role, setRole] = useState<string | null>(
     localStorage.getItem('stp_frappe_role')
   );
+  const [ssoLoading, setSsoLoading] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).has('sso');
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    const ssoToken = url.searchParams.get('sso');
+    if (!ssoToken) return;
+
+    let cancelled = false;
+    const verify = async () => {
+      try {
+        let req = inFlightSso.get(ssoToken);
+        if (!req) {
+          req = TelemetryAPI.get('/api/auth/verify-sso', { params: { token: ssoToken } }).then(r => r.data);
+          inFlightSso.set(ssoToken, req);
+        }
+        const data = await req;
+        if (!cancelled && data?.valid && data?.user) {
+          const resolvedRole = data.role || 'stp_admin';
+          const resolvedFullName = data.fullname || data.user;
+          localStorage.setItem('stp_frappe_user', data.user);
+          localStorage.setItem('stp_frappe_fullname', resolvedFullName);
+          localStorage.setItem('stp_frappe_role', resolvedRole);
+          setUsername(data.user);
+          setFullName(resolvedFullName);
+          setRole(resolvedRole);
+        }
+      } catch (err) {
+        console.warn('SSO token verification failed:', err);
+      } finally {
+        url.searchParams.delete('sso');
+        window.history.replaceState({}, document.title, url.pathname + url.search + url.hash);
+        if (!cancelled) {
+          setSsoLoading(false);
+        }
+      }
+    };
+
+    verify();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const login = async (usr: string, pwd: string): Promise<string> => {
     let result: any = null;
@@ -72,7 +120,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       login, logout,
       isAuthenticated: !!username
     }}>
-      {children}
+      {ssoLoading ? null : children}
     </AuthContext.Provider>
   );
 };
