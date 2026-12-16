@@ -109,19 +109,20 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const logout = async () => {
     const returnTo = localStorage.getItem('stp_sso_return_to');
-    try {
-      await frappeLogout();
-    } catch {}
     localStorage.removeItem('stp_frappe_user');
     localStorage.removeItem('stp_frappe_fullname');
     localStorage.removeItem('stp_frappe_role');
     localStorage.removeItem('stp_sso_return_to');
+    if (returnTo && (returnTo.startsWith('http://') || returnTo.startsWith('https://'))) {
+      window.location.replace(returnTo);
+      return;
+    }
+    try {
+      await frappeLogout();
+    } catch {}
     setUsername(null);
     setFullName(null);
     setRole(null);
-    if (returnTo && (returnTo.startsWith('http://') || returnTo.startsWith('https://'))) {
-      window.location.href = returnTo;
-    }
   };
 
   return (
