@@ -24,6 +24,7 @@ import random
 from typing import Optional
 from pydantic import BaseModel
 from electrical_archive import ensure_electrical_storage, archive_pending_electrical_data
+from utl_mqtt import ensure_utl_db, query_utl_db, start_utl_mqtt_subscriber
 
 # ── App ───────────────────────────────────────────────────────────────────────
 app = FastAPI(
@@ -1689,9 +1690,12 @@ def get_persistent_db_conn():
 
 
 def query_nimble_db(query, params=()):
+    utl_rows = query_utl_db(query, params)
+    if utl_rows:
+        return utl_rows
     conn = get_persistent_db_conn()
     if not conn:
-        return None
+        return utl_rows
     try:
         cursor = conn.cursor()
         cursor.execute(query, params)
@@ -1780,8 +1784,11 @@ def _build_wq_cache(wq_rows):
         "tds_mg_l": float(wr.get("tds") or 0.0), "turbidity_ntu": float(wr.get("turbidity") or 0.0),
         "conductivity_us_cm": float(wr.get("conductivity") or 0.0), "ph_level": float(wr.get("ph") or 0.0),
         "orp_mv": float(wr.get("orp") or 0.0), "tss_mg_l": float(wr.get("tss") or 0.0),
-        "inlet_flow_rate": 0.0, "outlet_flow_rate": 0.0,
-        "total_inlet_flow": 0.0, "total_outlet_flow": 0.0, "chlorine_mg_l": 0.0
+        "inlet_flow_rate": float(wr.get("inlet_flow") or 0.0),
+        "outlet_flow_rate": float(wr.get("outlet_flow") or 0.0),
+        "total_inlet_flow": float(wr.get("total_inlet_flow") or 0.0),
+        "total_outlet_flow": float(wr.get("total_outlet_flow") or 0.0),
+        "chlorine_mg_l": float(wr.get("chlorine") or 0.0)
     }
 
 def _threaded_poll():
@@ -1791,7 +1798,7 @@ def _threaded_poll():
     )
     _build_electrical_cache(el_rows)
     wq_rows = query_nimble_db(
-        "SELECT recorded_at, bod, cod, tds, turbidity, conductivity, ph, orp, tss FROM readings_waterquality WHERE device_id = '98203928' ORDER BY recorded_at DESC LIMIT 1;"
+        "SELECT recorded_at, bod, cod, tds, turbidity, conductivity, ph, orp, tss, inlet_flow, outlet_flow, total_inlet_flow, total_outlet_flow, chlorine FROM readings_waterquality WHERE device_id = '98203928' ORDER BY recorded_at DESC LIMIT 1;"
     )
     _build_wq_cache(wq_rows)
 
@@ -1853,6 +1860,8 @@ async def startup_event():
     except Exception as err:
         print(f"DB: Electrical archive recovery failed; staged rows were retained: {err}")
     # Prime the cache immediately
+    ensure_utl_db()
+    start_utl_mqtt_subscriber(on_message_saved=lambda _topic: _threaded_poll())
     await loop.run_in_executor(_DB_THREAD_POOL, _threaded_poll)
     # Start background refresh loop
     asyncio.create_task(poll_nimble_db_loop())
