@@ -231,7 +231,7 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
 
     if (isUtl) {
       try {
-        const directResp = await fetch('/local-api/api/telemetry/electrical/98203928');
+        const directResp = await fetch('/api/telemetry/electrical/98203928');
         if (directResp.ok) {
           const directJson = await directResp.json();
           if (directJson && (directJson.status === 'success' || directJson.data)) {
@@ -357,9 +357,13 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
       }
 
     } else {
-      setTelemetry({ has_data: false });
-      setDataAtTime('--:--:--');
-      setLastUpdated('No database telemetry');
+      const hadPriorData = Boolean(telemetry && telemetry.has_data !== false && (telemetry.v_ll != null || telemetry.i_avg != null));
+      const allFailedTransiently = results.every(r => r == null);
+      if (!hadPriorData || !allFailedTransiently) {
+        setTelemetry({ has_data: false });
+        setDataAtTime('--:--:--');
+        setLastUpdated('No database telemetry');
+      }
     }
     setIsFetching(false);
   };
