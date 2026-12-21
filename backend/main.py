@@ -669,7 +669,7 @@ async def get_telemetry(
 
     # Enrich history points with live/historical MFM manual run status
     try:
-        meter_offset = 1 if "98203928" in str(target_device_id) else 2
+        meter_offset = 1 if ("98203928" in str(target_device_id) or "350435032689659" in str(target_device_id)) else 2
         run_keys = ["current_1", "current_2", "current_3", "current_4", "low_pressure"]
         hist_samples: dict[str, list[tuple[datetime, float]]] = {}
         if os.path.exists(DB_PATH):
@@ -752,7 +752,7 @@ async def get_telemetry(
         cur_rs = conn_rs.cursor()
         live_manual_by_key: dict[str, bool] = {}
         try:
-            meter_offset_rs = 1 if "98203928" in str(target_device_id) else 2
+            meter_offset_rs = 1 if ("98203928" in str(target_device_id) or "350435032689659" in str(target_device_id)) else 2
             cur_rs.execute(
                 "SELECT meter_id, payload_json, updated_at FROM electrical_telemetry WHERE device_id = ? ORDER BY updated_at DESC, id DESC",
                 (target_device_id,),
@@ -1576,6 +1576,8 @@ async def receive_electrical_telemetry(
             m_num_i = int(target_meter) if str(target_meter).isdigit() else 2
             if "350435032681912" in target_device and m_num_i in (2, 3):
                 m_chan_i = "1" if m_num_i == 3 else "2"
+            elif "350435032689659" in target_device:
+                m_chan_i = str(m_num_i)
             else:
                 m_chan_i = "1" if "98203928" in target_device else (str(m_num_i - 1) if m_num_i >= 2 else "1")
             m_key_i = "low_pressure" if m_chan_i == "5" else f"current_{m_chan_i}"
@@ -2116,7 +2118,7 @@ PLANT_DEFAULT_METERS = {
     "350435032683868": ["2", "3", "4"],
     "350435032680674": ["2", "3"],
     "350435032681912": ["3", "2"],
-    "350435032689659": ["2", "3"],
+    "350435032689659": ["1", "2"],
     "98203928": ["1"]
 }
 
@@ -2125,7 +2127,7 @@ async def get_device_electrical_meters(device_id: str):
     if "98203928" in device_id:
         return {"status": "success", "device_id": device_id, "meters": ["1"]}
     if "350435032689659" in device_id:
-        return {"status": "success", "device_id": device_id, "meters": ["2", "3"]}
+        return {"status": "success", "device_id": device_id, "meters": ["1", "2"]}
 
     cache_key = f"meters_{device_id}"
     now_ts = time.time()

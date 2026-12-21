@@ -27,7 +27,7 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
     const plantMap: Record<string, Record<string, string>> = {
       "350435032683868": { "2": "M1_60_HP", "3": "M2_75_HP", "4": "M3_60_HP" },
       "350435032680674": { "2": "M1_40_HP", "3": "M2_30_HP" },
-      "350435032689659": { "2": "M1_40_HP", "3": "M2_30_HP" },
+      "350435032689659": { "1": "M1_40_HP", "2": "M2_30_HP" },
       "350435032681912": { "3": "M1_30_HP", "2": "M2_30_HP" },
       "98203928": { "1": "Main MFM Meter" }
     };
@@ -269,7 +269,7 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
     const plantMetersMap: Record<string, string[]> = {
       "350435032683868": ["2", "3", "4"],
       "350435032680674": ["2", "3"],
-      "350435032689659": ["2", "3"],
+      "350435032689659": ["1", "2"],
       "350435032681912": ["3", "2"],
       "98203928": ["1"]
     };
@@ -374,7 +374,7 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
     const plantMetersMap: Record<string, string[]> = {
       "350435032683868": ["2", "3", "4"],
       "350435032680674": ["2", "3"],
-      "350435032689659": ["2", "3"],
+      "350435032689659": ["1", "2"],
       "350435032681912": ["3", "2"],
       "98203928": ["1"]
     };
