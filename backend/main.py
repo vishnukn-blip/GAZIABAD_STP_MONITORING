@@ -1776,10 +1776,15 @@ def _build_wq_cache(wq_rows):
     wr = wq_rows[0]
     w_rec_at = _to_ist(wr.get("recorded_at"))
     w_last_data_str = w_rec_at.strftime("%H:%M:%S") if w_rec_at else "--"
+    w_last_date_str = w_rec_at.strftime("%d %b").upper() if w_rec_at else "--"
+    w_ts_str = w_rec_at.strftime("%Y-%m-%d %H:%M:%S") if w_rec_at else None
     LATEST_WQ_CACHE = {
         "plant_id": "98203928", "plant_name": "Plant #98203928",
         "system_time": get_local_now().strftime("%H:%M:%S"),
-        "last_data_at": w_last_data_str, "version": "WQ_V1.0_NIMBLEVISION_23062026",
+        "last_data_at": w_last_data_str,
+        "last_data_date": w_last_date_str,
+        "timestamp": w_ts_str,
+        "version": "WQ_V1.0_NIMBLEVISION_23062026",
         "bod_mg_l": float(wr.get("bod") or 0.0), "cod_mg_l": float(wr.get("cod") or 0.0),
         "tds_mg_l": float(wr.get("tds") or 0.0), "turbidity_ntu": float(wr.get("turbidity") or 0.0),
         "conductivity_us_cm": float(wr.get("conductivity") or 0.0), "ph_level": float(wr.get("ph") or 0.0),
@@ -2458,7 +2463,9 @@ async def get_water_quality_telemetry_endpoint():
     ph = 7.52
     orp = 247.0
     tss = 54.0
-    last_data_at_str = sys_time_str
+    last_data_at_str = "--:--:--"
+    last_data_date_str = "--"
+    ts_str = None
 
     rows = query_nimble_db(
         "SELECT recorded_at, bod, cod, tds, turbidity, conductivity, ph, orp, tss, inlet_flow, outlet_flow FROM readings_waterquality WHERE device_id = '98203928' ORDER BY recorded_at DESC LIMIT 1;"
@@ -2469,6 +2476,8 @@ async def get_water_quality_telemetry_endpoint():
         rec_at = _to_ist(r.get("recorded_at"))
         if rec_at:
             last_data_at_str = rec_at.strftime("%H:%M:%S")
+            last_data_date_str = rec_at.strftime("%d %b").upper()
+            ts_str = rec_at.strftime("%Y-%m-%d %H:%M:%S")
 
         bod = float(r.get("bod") or bod)
         cod = float(r.get("cod") or cod)
@@ -2497,6 +2506,8 @@ async def get_water_quality_telemetry_endpoint():
         "plant_name": "Plant #98203928",
         "system_time": sys_time_str,
         "last_data_at": last_data_at_str,
+        "last_data_date": last_data_date_str,
+        "timestamp": ts_str,
         "version": "WQ_V1.0_NIMBLEVISION_23062026",
         "bod_mg_l": bod,
         "cod_mg_l": cod,

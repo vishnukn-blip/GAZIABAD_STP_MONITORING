@@ -7,6 +7,8 @@ interface WaterQualityData {
   plant_name: string;
   system_time: string;
   last_data_at: string;
+  last_data_date?: string;
+  timestamp?: string;
   version: string;
   bod_mg_l: number;
   cod_mg_l: number;
@@ -37,7 +39,8 @@ export const WaterQualityDashboard: React.FC = () => {
     plant_id: "98203928",
     plant_name: "Plant #98203928",
     system_time: new Date().toLocaleTimeString('en-GB'),
-    last_data_at: new Date().toLocaleTimeString('en-GB'),
+    last_data_at: '--:--:--',
+    last_data_date: '',
     version: "WQ_V1.0_NIMBLEVISION_23062026",
     bod_mg_l: 28.0,
     cod_mg_l: 47.0,
@@ -75,7 +78,7 @@ export const WaterQualityDashboard: React.FC = () => {
   const fetchWQ = async () => {
     setLoading(true);
     try {
-      const directResp = await fetch('/local-api/api/water_quality/telemetry');
+      const directResp = await fetch('/api/water_quality/telemetry');
       if (directResp.ok) {
         const directJson = await directResp.json();
         if (directJson) {
@@ -89,7 +92,8 @@ export const WaterQualityDashboard: React.FC = () => {
             turbidity_ntu: p.turbidity_ntu ?? p.turbidity ?? prev.turbidity_ntu,
             conductivity_us_cm: p.conductivity_us_cm ?? p.conductivity ?? prev.conductivity_us_cm,
             ph_level: p.ph_level ?? p.ph ?? prev.ph_level,
-            last_data_at: directJson.timestamp || p.last_data_at || p.timestamp || prev.last_data_at
+            last_data_at: p.last_data_at || directJson.last_data_at || prev.last_data_at,
+            last_data_date: p.last_data_date || directJson.last_data_date || prev.last_data_date
           }));
           setLoading(false);
           return;
@@ -287,7 +291,7 @@ export const WaterQualityDashboard: React.FC = () => {
       {/* Sub Header Metadata Row */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px', fontSize: '11px', color: '#64748B', fontWeight: 700 }}>
         <span>VERSION: {data.version}</span>
-        <span>LAST DATA: {new Date().getDate()} {new Date().toLocaleString('default', { month: 'short' }).toUpperCase()} {data.last_data_at}</span>
+        <span>LAST DATA: {data.last_data_date ? `${data.last_data_date} ${data.last_data_at}` : data.last_data_at}</span>
       </div>
 
       {/* ─── 6 PARAMETER CARDS GRID ──────────────────────────────────────────── */}
