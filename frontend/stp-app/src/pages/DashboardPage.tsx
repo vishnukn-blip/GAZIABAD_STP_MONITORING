@@ -277,7 +277,7 @@ const TankCard: React.FC<TankCardProps> = ({ tankLayout, telemetry, motorRunStar
           const isTripped = ms?.is_tripped ?? false;
           const mId = deviceId === '350435032681912'
             ? (mi === 0 ? '3' : mi === 1 ? '2' : String(mi + 2))
-            : String(mi + (deviceId === '98203928' ? 1 : 2));
+            : String(mi + (deviceId === '98203928' || deviceId === '350435032689659' ? 1 : 2));
           const motorAmp = selectedStatus?.meterAmperesMap?.[mId] ?? 0;
           const isPlantManual = selectedStatus?.operatingMode === 'MANUAL';
           const isRawRunning = ms?.is_running === true;

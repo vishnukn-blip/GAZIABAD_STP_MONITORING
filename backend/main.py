@@ -757,13 +757,13 @@ async def get_telemetry(
                 "SELECT meter_id, payload_json, updated_at FROM electrical_telemetry WHERE device_id = ? ORDER BY updated_at DESC, id DESC",
                 (target_device_id,),
             )
-            now_utc_rs = datetime.utcnow()
+            now_ist_rs = get_local_now().replace(tzinfo=None)
             for m_id_rs, p_json_rs, upd_rs in cur_rs.fetchall():
                 try:
                     p_d_rs = json.loads(p_json_rs) if p_json_rs else {}
                     i_rs = float(p_d_rs.get("i_avg") or p_d_rs.get("i1") or 0.0)
-                    dt_u_rs = datetime.strptime(str(upd_rs).split(".")[0].replace("Z", ""), "%Y-%m-%dT%H:%M:%S")
-                    if (now_utc_rs - dt_u_rs).total_seconds() <= 900:
+                    dt_u_rs = datetime.strptime(str(upd_rs).split(".")[0].replace("Z", "").replace(" ", "T"), "%Y-%m-%dT%H:%M:%S")
+                    if (now_ist_rs - dt_u_rs).total_seconds() <= 900:
                         m_num_rs = int(m_id_rs) if str(m_id_rs).isdigit() else 2
                         if "350435032681912" in str(target_device_id) and m_num_rs in (2, 3):
                             idx_rs = 0 if m_num_rs == 3 else 1
