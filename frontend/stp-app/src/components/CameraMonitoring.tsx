@@ -89,7 +89,7 @@ const extractAvailableDatesFromPaths = (allPaths: string[], subfolder: string): 
   });
 };
 
-export const CameraMonitoring: React.FC<CameraMonitoringProps> = ({ isWaterQualityUser }) => {
+export const CameraMonitoring: React.FC<CameraMonitoringProps> = ({ deviceId, isWaterQualityUser }) => {
   const [selectedCameraId, setSelectedCameraId] = useState<string>('5grouter');
   const [aiEnabled, setAiEnabled] = useState<boolean>(true);
   const [activeSnapshotIdx, setActiveSnapshotIdx] = useState<number>(0);
@@ -164,7 +164,13 @@ export const CameraMonitoring: React.FC<CameraMonitoringProps> = ({ isWaterQuali
     { id: '2', name: 'El Presidento', role: 'Operator', status: 'ACTIVE', activeCount: 1 },
   ];
 
-  const subfolder = selectedCameraId === 'cam2' ? '00_1b_09_14_e4_d3' : '00_1b_09_14_e4_e3';
+  const isSector7 = !deviceId || deviceId === '350435032683868';
+  const getSubfolderForSource = (sourceKey: string) => {
+    if (!isSector7) return '';
+    return sourceKey === 'cam2' ? '00_1b_09_14_e4_d3' : '00_1b_09_14_e4_e3';
+  };
+
+  const subfolder = getSubfolderForSource(selectedCameraId);
   const availableDates = extractAvailableDatesFromPaths(rawAllImages, subfolder);
 
   useEffect(() => {
@@ -196,11 +202,14 @@ export const CameraMonitoring: React.FC<CameraMonitoringProps> = ({ isWaterQuali
     let successfulHost = '';
     let hadApiResponse = false;
 
-    const candidateHosts = ['', targetHost, targetHost === UTL_HOST ? WABAG_HOST : UTL_HOST];
+    const candidateHosts = isSector7
+      ? ['', targetHost, targetHost === UTL_HOST ? WABAG_HOST : UTL_HOST]
+      : [''];
+    const devParam = deviceId ? `&device_id=${encodeURIComponent(deviceId)}` : '';
     for (const host of candidateHosts) {
       try {
         const timeoutMs = host === '' ? 8000 : 3000;
-        const res = await fetch(`${host}/api/5grouter/list?source=${sourceKey}`, {
+        const res = await fetch(`${host}/api/5grouter/list?source=${sourceKey}${devParam}`, {
           signal: AbortSignal.timeout(timeoutMs)
         });
         if (res.ok) {
@@ -221,7 +230,7 @@ export const CameraMonitoring: React.FC<CameraMonitoringProps> = ({ isWaterQuali
       setActiveApiBase(successfulHost);
       setRawAllImages(responseData);
       
-      const currentSubfolder = sourceKey === 'cam2' ? '00_1b_09_14_e4_d3' : '00_1b_09_14_e4_e3';
+      const currentSubfolder = getSubfolderForSource(sourceKey);
       const dates = extractAvailableDatesFromPaths(responseData, currentSubfolder);
       const activeFolder = dates.some(d => d.folder === selectedDateFolder) ? selectedDateFolder : (dates[0]?.folder || '');
       if (activeFolder && activeFolder !== selectedDateFolder) {
@@ -253,12 +262,16 @@ export const CameraMonitoring: React.FC<CameraMonitoringProps> = ({ isWaterQuali
   };
 
   useEffect(() => {
+    setSelectedDateFolder('');
+  }, [deviceId]);
+
+  useEffect(() => {
     fetchRemoteImageList(selectedCameraId);
-  }, [selectedCameraId]);
+  }, [selectedCameraId, deviceId]);
 
   useEffect(() => {
     if (rawAllImages.length > 0) {
-      const currentSubfolder = selectedCameraId === 'cam2' ? '00_1b_09_14_e4_d3' : '00_1b_09_14_e4_e3';
+      const currentSubfolder = getSubfolderForSource(selectedCameraId);
       const filtered = filterImageList(rawAllImages, currentSubfolder, selectedDateFolder);
       const sorted = filtered.slice().sort((a, b) => {
         const timeA = getItemTimestamp(a);
@@ -281,7 +294,8 @@ export const CameraMonitoring: React.FC<CameraMonitoringProps> = ({ isWaterQuali
   }, []);
 
   const getImageViewUrl = (relPath: string, sourceKey: string) => {
-    return `${activeApiBase}/api/5grouter/view/${relPath}?source=${sourceKey}`;
+    const devParam = deviceId ? `&device_id=${encodeURIComponent(deviceId)}` : '';
+    return `${activeApiBase}/api/5grouter/view/${relPath}?source=${sourceKey}${devParam}`;
   };
 
   const currentCam = cameraNames[selectedCameraId] || cameraNames['5grouter'];

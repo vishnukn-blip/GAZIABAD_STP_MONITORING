@@ -264,6 +264,28 @@ CAMERA_SOURCE_DIRS = {
     "5grouter": os.environ.get("CAM1_DIR", "/home/routeruser/5grouter_images"),
     "cam2": os.environ.get("CAM2_DIR", "/home/routeruser/cam2images"),
 }
+DEVICE_CAMERA_DIRS = {
+    "350435032683868": {
+        "5grouter": CAMERA_SOURCE_DIRS["5grouter"],
+        "cam2": CAMERA_SOURCE_DIRS["cam2"],
+    },
+    "350435032680674": {
+        "5grouter": os.environ.get("SECTOR19_CAM1_DIR", "/home/routeruser/sector19_cam1"),
+        "cam2": os.environ.get("SECTOR19_CAM2_DIR", "/home/routeruser/sector19_cam2"),
+    },
+    "350435032689659": {
+        "5grouter": os.environ.get("SANJAY_CAM1_DIR", "/home/routeruser/sanjay_cam1"),
+        "cam2": os.environ.get("SANJAY_CAM2_DIR", "/home/routeruser/sanjay_cam2"),
+    },
+    "350435032681912": {
+        "5grouter": os.environ.get("VAISHALI6_CAM1_DIR", "/home/routeruser/vaishali6_cam1"),
+        "cam2": os.environ.get("VAISHALI6_CAM2_DIR", "/home/routeruser/vaishali6_cam2"),
+    },
+    "98203928": {
+        "5grouter": os.environ.get("UTL_CAM1_DIR", "/home/routeruser/utl_cam1"),
+        "cam2": os.environ.get("UTL_CAM2_DIR", "/home/routeruser/utl_cam2"),
+    },
+}
 CAMERA_UPSTREAM_HOSTS = [
     "http://host.docker.internal:5002",
     "http://13.200.3.124:5002",
@@ -271,12 +293,19 @@ CAMERA_UPSTREAM_HOSTS = [
 CAMERA_IMAGE_EXTS = (".jpg", ".jpeg", ".png")
 
 
-def _get_camera_base_dir(source: str) -> str:
-    return CAMERA_SOURCE_DIRS.get(source, CAMERA_SOURCE_DIRS["5grouter"])
+def _get_camera_base_dir(source: str, device_id: Optional[str] = None) -> str:
+    cam_key = "cam2" if source == "cam2" else "5grouter"
+    if not device_id or device_id == "350435032683868":
+        return CAMERA_SOURCE_DIRS[cam_key]
+    if device_id in DEVICE_CAMERA_DIRS:
+        return DEVICE_CAMERA_DIRS[device_id][cam_key]
+    safe_dev = "".join(c for c in str(device_id) if c.isalnum() or c in ("_", "-"))
+    suffix = "cam2" if cam_key == "cam2" else "cam1"
+    return f"/home/routeruser/{safe_dev}_{suffix}"
 
 
-def _resolve_camera_file(source: str, rel_path: str) -> Optional[str]:
-    base_dir = os.path.realpath(_get_camera_base_dir(source))
+def _resolve_camera_file(source: str, rel_path: str, device_id: Optional[str] = None) -> Optional[str]:
+    base_dir = os.path.realpath(_get_camera_base_dir(source, device_id))
     clean_rel = rel_path.lstrip("/\\")
     candidate = os.path.realpath(os.path.join(base_dir, clean_rel))
     if candidate.startswith(base_dir + os.sep) and os.path.isfile(candidate):
@@ -285,9 +314,9 @@ def _resolve_camera_file(source: str, rel_path: str) -> Optional[str]:
 
 
 @app.get("/api/5grouter/list")
-async def list_camera_images(source: str = Query("5grouter")):
-    """List camera snapshots from mounted host folders, falling back to port 5002 upstream if present."""
-    base_dir = _get_camera_base_dir(source)
+async def list_camera_images(source: str = Query("5grouter"), device_id: Optional[str] = Query(None)):
+    """List camera snapshots from mounted host folders, falling back to port 5002 upstream for Sector 7."""
+    base_dir = _get_camera_base_dir(source, device_id)
     if os.path.isdir(base_dir):
         image_paths: list[str] = []
         for root, _, files in os.walk(base_dir):
@@ -299,6 +328,9 @@ async def list_camera_images(source: str = Query("5grouter")):
         if image_paths:
             image_paths.sort(reverse=True)
             return image_paths
+
+    if device_id and device_id != "350435032683868":
+        return []
 
     for host in CAMERA_UPSTREAM_HOSTS:
         try:
@@ -315,11 +347,14 @@ async def list_camera_images(source: str = Query("5grouter")):
 
 
 @app.get("/api/5grouter/view/{rel_path:path}")
-async def view_camera_image(rel_path: str, source: str = Query("5grouter")):
-    """Serve a camera snapshot from mounted host folders, falling back to port 5002 upstream if present."""
-    local_file = _resolve_camera_file(source, rel_path)
+async def view_camera_image(rel_path: str, source: str = Query("5grouter"), device_id: Optional[str] = Query(None)):
+    """Serve a camera snapshot from mounted host folders, falling back to port 5002 upstream for Sector 7."""
+    local_file = _resolve_camera_file(source, rel_path, device_id)
     if local_file:
         return FileResponse(local_file)
+
+    if device_id and device_id != "350435032683868":
+        raise HTTPException(status_code=404, detail="Camera snapshot not found")
 
     clean_rel = rel_path.lstrip("/")
     for host in CAMERA_UPSTREAM_HOSTS:
