@@ -488,8 +488,8 @@ export const CameraMonitoring: React.FC<CameraMonitoringProps> = ({ deviceId, is
                 appearance: 'none'
               }}
             >
-              <option value="5grouter">CAMERA 1 (5grouter_images)</option>
-              <option value="cam2">CAMERA 2 (cam2images)</option>
+              <option value="5grouter">{cameraNames['5grouter'].title}</option>
+              <option value="cam2">{cameraNames['cam2'].title}</option>
             </select>
             <span style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none', fontSize: '10px' }}>▼</span>
           </div>
