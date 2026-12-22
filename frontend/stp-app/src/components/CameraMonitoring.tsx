@@ -144,18 +144,29 @@ export const CameraMonitoring: React.FC<CameraMonitoringProps> = ({ deviceId, is
     setActiveApiBase('');
   }, [isWaterQualityUser]);
 
+  const plantFoldersMap: Record<string, { cam1: string; cam2: string }> = {
+    '350435032683868': { cam1: '5grouter_images', cam2: 'cam2images' },
+    '350435032680674': { cam1: 'sector19_cam1', cam2: 'sector19_cam2' },
+    '350435032689659': { cam1: 'sanjay_cam1', cam2: 'sanjay_cam2' },
+    '350435032681912': { cam1: 'vaishali6_cam1', cam2: 'vaishali6_cam2' },
+    '98203928': { cam1: 'utl_cam1', cam2: 'utl_cam2' },
+  };
+  const folders = plantFoldersMap[deviceId] || (
+    deviceId ? { cam1: `${deviceId}_cam1`, cam2: `${deviceId}_cam2` } : plantFoldersMap['350435032683868']
+  );
+
   const cameraNames: Record<string, { title: string; folder: string; path: string; deviceSubfolder: string }> = {
     '5grouter': {
-      title: 'CAMERA 1 (5grouter_images)',
-      folder: '5grouter_images',
-      path: '/home/routeruser/5grouter_images/00_1b_09_14_e4_e3/SATATYA_IPCAM_IMAGE',
-      deviceSubfolder: '00_1b_09_14_e4_e3'
+      title: `CAMERA 1 (${folders.cam1})`,
+      folder: folders.cam1,
+      path: `/home/routeruser/${folders.cam1}`,
+      deviceSubfolder: deviceId === '350435032683868' || !deviceId ? '00_1b_09_14_e4_e3' : ''
     },
     'cam2': {
-      title: 'CAMERA 2 (cam2images)',
-      folder: 'cam2images',
-      path: '/home/routeruser/cam2images/00_1b_09_14_e4_d3/SATATYA_IPCAM_IMAGE',
-      deviceSubfolder: '00_1b_09_14_e4_d3'
+      title: `CAMERA 2 (${folders.cam2})`,
+      folder: folders.cam2,
+      path: `/home/routeruser/${folders.cam2}`,
+      deviceSubfolder: deviceId === '350435032683868' || !deviceId ? '00_1b_09_14_e4_d3' : ''
     }
   };
 
