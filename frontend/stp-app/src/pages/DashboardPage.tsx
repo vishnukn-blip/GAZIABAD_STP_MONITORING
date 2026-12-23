@@ -1056,6 +1056,14 @@ const DashboardPage: React.FC = () => {
                 <ImageIcon size={18} />
                 <span>All Photos</span>
               </button>
+
+              <button
+                onClick={() => setActiveTab('reports')}
+                className={`dash-sidebar-link ${activeTab === 'reports' ? 'active' : ''}`}
+              >
+                <FileText size={18} />
+                <span>Reports & Data Logs</span>
+              </button>
             </>
           ) : (
             <>

@@ -2290,6 +2290,119 @@ async def get_telemetry_reports(
             except Exception:
                 cutoff_dt = now_dt - timedelta(days=30)
 
+        if device_id and "98203928" in str(device_id):
+            wq_sql = """SELECT id, device_id, recorded_at, bod, cod, tds, turbidity, conductivity, ph, orp, tss,
+                               inlet_flow, outlet_flow, total_inlet_flow, total_outlet_flow, chlorine
+                        FROM readings_waterquality WHERE device_id = %s"""
+            mfm_sql = """SELECT recorded_at, v_avg_ll, i_avg, (COALESCE(kw1,0)+COALESCE(kw2,0)+COALESCE(kw3,0)) AS total_kw, pf_avg
+                         FROM mfm376_logs WHERE device_id = %s"""
+            utl_params: list = ["98203928"]
+            if cutoff_dt:
+                cutoff_utc = (cutoff_dt.replace(tzinfo=None) - timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+                wq_sql += " AND recorded_at >= %s"
+                mfm_sql += " AND recorded_at >= %s"
+                utl_params.append(cutoff_utc)
+            if end_date:
+                try:
+                    end_dt_ist = datetime.fromisoformat(end_date.replace("Z", "")).replace(hour=23, minute=59, second=59)
+                    end_utc = (end_dt_ist.replace(tzinfo=None) - timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d %H:%M:%S")
+                    wq_sql += " AND recorded_at <= %s"
+                    mfm_sql += " AND recorded_at <= %s"
+                    utl_params.append(end_utc)
+                except Exception:
+                    pass
+
+            wq_rows = query_utl_db(wq_sql + " ORDER BY recorded_at DESC LIMIT 1000", tuple(utl_params)) or []
+            mfm_rows = query_utl_db(mfm_sql + " ORDER BY recorded_at DESC LIMIT 2000", tuple(utl_params)) or []
+
+            mfm_indexed = []
+            for mr in mfm_rows:
+                mdt = mr.get("recorded_at")
+                if isinstance(mdt, datetime):
+                    mfm_indexed.append((mdt.timestamp(), mr))
+
+            utl_postings = []
+            bods, cods, tdss, turbs, conds, phs = [], [], [], [], [], []
+            v_lls, i_avgs, kws = [], [], []
+
+            for wr in wq_rows:
+                wdt = wr.get("recorded_at")
+                ist_dt = _to_ist(wdt) if isinstance(wdt, datetime) else None
+                ts_str = ist_dt.strftime("%Y-%m-%d %H:%M:%S") if ist_dt else str(wdt or "")
+
+                matched_mfm = None
+                if isinstance(wdt, datetime) and mfm_indexed:
+                    w_ts = wdt.timestamp()
+                    best_diff = 180.0
+                    for m_ts, mr in mfm_indexed:
+                        diff = abs(m_ts - w_ts)
+                        if diff <= best_diff:
+                            best_diff = diff
+                            matched_mfm = mr
+
+                bod_v = round(float(wr.get("bod") or 0.0), 2)
+                cod_v = round(float(wr.get("cod") or 0.0), 2)
+                tds_v = round(float(wr.get("tds") or 0.0), 2)
+                turb_v = round(float(wr.get("turbidity") or 0.0), 2)
+                cond_v = round(float(wr.get("conductivity") or 0.0), 2)
+                ph_v = round(float(wr.get("ph") or 0.0), 2)
+                v_ll_v = round(float(matched_mfm.get("v_avg_ll") or 0.0), 1) if matched_mfm else None
+                i_avg_v = round(float(matched_mfm.get("i_avg") or 0.0), 2) if matched_mfm else None
+                kw_v = round(float(matched_mfm.get("total_kw") or 0.0), 2) if matched_mfm else None
+
+                bods.append(bod_v); cods.append(cod_v); tdss.append(tds_v)
+                turbs.append(turb_v); conds.append(cond_v); phs.append(ph_v)
+                if v_ll_v is not None: v_lls.append(v_ll_v)
+                if i_avg_v is not None: i_avgs.append(i_avg_v)
+                if kw_v is not None: kws.append(kw_v)
+
+                utl_postings.append({
+                    "id": wr.get("id"),
+                    "device_id": wr.get("device_id") or "98203928",
+                    "timestamp": ts_str,
+                    "bod": bod_v,
+                    "cod": cod_v,
+                    "tds": tds_v,
+                    "turbidity": turb_v,
+                    "conductivity": cond_v,
+                    "ph": ph_v,
+                    "orp": round(float(wr.get("orp") or 0.0), 2),
+                    "tss": round(float(wr.get("tss") or 0.0), 2),
+                    "inlet_flow": round(float(wr.get("inlet_flow") or 0.0), 2),
+                    "outlet_flow": round(float(wr.get("outlet_flow") or 0.0), 2),
+                    "total_inlet_flow": round(float(wr.get("total_inlet_flow") or 0.0), 2),
+                    "total_outlet_flow": round(float(wr.get("total_outlet_flow") or 0.0), 2),
+                    "chlorine": round(float(wr.get("chlorine") or 0.0), 2),
+                    "v_ll": v_ll_v,
+                    "i_avg": i_avg_v,
+                    "total_kw": kw_v,
+                    "pf_avg": round(float(matched_mfm.get("pf_avg") or 0.0), 3) if matched_mfm else None,
+                    "operating_mode": "AUTO",
+                })
+
+            avg_kw_val = round(sum(kws) / len(kws), 2) if kws else 0.0
+            hours_span = 24.0 if period == "daily" else (168.0 if period == "weekly" else (720.0 if period == "monthly" else 24.0))
+            return {
+                "status": "success",
+                "summary": {
+                    "is_water_quality": True,
+                    "total_postings": len(utl_postings),
+                    "avg_bod": round(sum(bods) / len(bods), 1) if bods else 0.0,
+                    "max_bod": round(max(bods), 1) if bods else 0.0,
+                    "min_bod": round(min(bods), 1) if bods else 0.0,
+                    "avg_cod": round(sum(cods) / len(cods), 1) if cods else 0.0,
+                    "avg_tds": round(sum(tdss) / len(tdss), 1) if tdss else 0.0,
+                    "avg_ph": round(sum(phs) / len(phs), 2) if phs else 0.0,
+                    "avg_turbidity": round(sum(turbs) / len(turbs), 1) if turbs else 0.0,
+                    "avg_conductivity": round(sum(conds) / len(conds), 1) if conds else 0.0,
+                    "avg_power_kw": avg_kw_val,
+                    "avg_voltage_v": round(sum(v_lls) / len(v_lls), 1) if v_lls else 0.0,
+                    "avg_current_a": round(sum(i_avgs) / len(i_avgs), 2) if i_avgs else 0.0,
+                    "total_kwh_consumed": round(avg_kw_val * hours_span, 1) if avg_kw_val else 0.0,
+                },
+                "postings": utl_postings,
+            }
+
         query = """
             SELECT id, device_id, timestamp, water_level_pct, water_depth_m, current_volume_l,
                    v_ln, v_ll, i_avg, total_kw, kwh, pf_avg, freq,

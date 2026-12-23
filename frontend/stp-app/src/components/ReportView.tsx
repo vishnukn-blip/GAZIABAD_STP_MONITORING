@@ -105,6 +105,32 @@ export const ReportView: React.FC<ReportViewProps> = ({
     }
     
     // Extract unique motor names across postings
+    if (isWaterQualityUser || selectedDevice === '98203928' || reportData?.summary?.is_water_quality) {
+      const wqHeaders = [
+        'Posting ID', 'Timestamp (IST)', 'BOD (mg/L)', 'COD (mg/L)', 'TDS (mg/L)',
+        'Turbidity (NTU)', 'Conductivity (uS/cm)', 'pH', 'Inlet Flow (m3/h)',
+        'Outlet Flow (m3/h)', 'Voltage LL (V)', 'Current (A)', 'Power (kW)', 'PF', 'Status'
+      ];
+      const wqRows = [wqHeaders.join(',')];
+      reportData.postings.forEach((p: any) => {
+        wqRows.push([
+          p.id, `"${p.timestamp}"`, p.bod ?? '', p.cod ?? '', p.tds ?? '',
+          p.turbidity ?? '', p.conductivity ?? '', p.ph ?? '', p.inlet_flow ?? 0,
+          p.outlet_flow ?? 0, p.v_ll ?? '', p.i_avg ?? '', p.total_kw ?? '', p.pf_avg ?? '',
+          `"${p.operating_mode || 'AUTO'}"`
+        ].join(','));
+      });
+      const blob = new Blob([wqRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.setAttribute('href', url);
+      link.setAttribute('download', `UTL_Report_${selectedDevice}_${period}_${new Date().toISOString().slice(0,10)}.csv`);
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      return;
+    }
+
     const motorNamesSet = new Set<string>();
     reportData.postings.forEach((p: any) => {
       if (p.motor_statuses) {
@@ -539,7 +565,7 @@ export const ReportView: React.FC<ReportViewProps> = ({
               Total Data Postings: {summary.total_postings} Records
             </div>
             <div style={{ fontSize: '11px', color: '#059669', fontWeight: 800, marginTop: '4px' }}>
-              PostgreSQL Telemetry: ONLINE ACTIVE
+              UTL Database Telemetry: ONLINE ACTIVE
             </div>
           </div>
         </div>
