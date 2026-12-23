@@ -316,6 +316,13 @@ def _resolve_camera_file(source: str, rel_path: str, device_id: Optional[str] = 
 @app.get("/api/5grouter/list")
 async def list_camera_images(source: str = Query("5grouter"), device_id: Optional[str] = Query(None)):
     """List camera snapshots from mounted host folders, falling back to port 5002 upstream for Sector 7."""
+    cam_cache_key = f"cam_list_{device_id or 'default'}_{source}"
+    now_cam_ts = time.time()
+    if cam_cache_key in PROXY_CACHE:
+        c_val, c_time = PROXY_CACHE[cam_cache_key]
+        if now_cam_ts - c_time < 5.0:
+            return c_val
+
     base_dir = _get_camera_base_dir(source, device_id)
     if os.path.isdir(base_dir):
         image_paths: list[str] = []
@@ -327,6 +334,7 @@ async def list_camera_images(source: str = Query("5grouter"), device_id: Optiona
                     image_paths.append(rel)
         if image_paths:
             image_paths.sort(reverse=True)
+            PROXY_CACHE[cam_cache_key] = (image_paths, now_cam_ts)
             return image_paths
 
     if device_id and device_id != "350435032683868":
@@ -403,7 +411,7 @@ async def get_telemetry(
     now_ts = time.time()
     if cache_key in PROXY_CACHE:
         c_val, c_time = PROXY_CACHE[cache_key]
-        if now_ts - c_time < 4.0:
+        if now_ts - c_time < 2.0:
             return c_val
 
     # Step 1: Get layout from Frappe for user session (0.3s fast timeout)

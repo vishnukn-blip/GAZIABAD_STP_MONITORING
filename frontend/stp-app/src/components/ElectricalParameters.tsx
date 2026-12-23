@@ -106,13 +106,17 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
     return () => { active = false; };
   }, [deviceId, selectedMeter, historyRange, historyStartDate, historyEndDate, historyRefresh]);
 
-  const historyChartData = historySamples.map((sample) => {
+  const rawHistoryChartData = historySamples.map((sample) => {
     const timestamp = String(sample.timestamp || '').trim();
     const isoTimestamp = timestamp.replace(' ', 'T');
     const hasTimezone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(isoTimestamp);
     const time = new Date(hasTimezone ? isoTimestamp : `${isoTimestamp}+05:30`).getTime();
     return { ...sample, time };
   }).filter((sample) => Number.isFinite(sample.time));
+  const maxChartPoints = 200;
+  const historyChartData = rawHistoryChartData.length <= maxChartPoints
+    ? rawHistoryChartData
+    : rawHistoryChartData.filter((_, idx) => idx === rawHistoryChartData.length - 1 || idx % Math.ceil(rawHistoryChartData.length / maxChartPoints) === 0);
   const formatHistoryAxis = (value: number) => new Intl.DateTimeFormat('en-IN', {
     timeZone: 'Asia/Kolkata',
     ...(historyRange === '7d' || historyRange === 'custom'
@@ -395,7 +399,7 @@ export const ElectricalParameters: React.FC<ElectricalParametersProps> = ({
     // 3. Background Async Network Refresh
     fetchTelemetry();
 
-    const interval = setInterval(fetchTelemetry, 10000);
+    const interval = setInterval(fetchTelemetry, 5000);
     return () => clearInterval(interval);
   }, [deviceId, selectedMeter]);
 

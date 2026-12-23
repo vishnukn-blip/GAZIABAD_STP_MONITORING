@@ -3,7 +3,7 @@ import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
 import { Activity, Droplets, Power, AlertTriangle, LogOut, RefreshCw, Wifi, WifiOff, Clock, Camera, Zap, Wrench, DollarSign, MapPin, FileText, Sparkles, Image as ImageIcon } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { frappeGetLayout, TelemetryAPI, getCentralDevices, getCentralTanks, getCentralMotors, getCentralMotorSpecs, getCentralServiceLogs, getElectricalTelemetry, getElectricalMeters, getReportData } from '../api';
+import { TelemetryAPI, getCentralDevices, getCentralTanks, getCentralMotors, getCentralMotorSpecs, getCentralServiceLogs, getElectricalTelemetry, getElectricalMeters, getReportData } from '../api';
 import { DeviceLayout, TelemetryResponse, TankTelemetry } from '../types';
 import { TelemetryCharts } from '../components/TelemetryCharts';
 import { DeviceMap } from '../components/DeviceMap';
@@ -17,7 +17,7 @@ import { ReportView } from '../components/ReportView';
 import { WaterQualityDashboard } from '../components/WaterQualityDashboard';
 import { UTLMotorStatusDashboard } from '../components/UTLMotorStatusDashboard';
 
-const POLL_INTERVAL = 5000;
+const POLL_INTERVAL = 3000;
 
 
 
@@ -493,6 +493,14 @@ const DashboardPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<string>(() =>
     (username || '').toLowerCase().includes('utl') || role === 'water_quality' ? 'water_quality' : 'map'
   );
+  const activeTabRef = useRef<string>(activeTab);
+  const userDevicesRef = useRef<any[]>([]);
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+  }, [activeTab]);
+  useEffect(() => {
+    userDevicesRef.current = userDevices;
+  }, [userDevices]);
   const [selectedMotorModal, setSelectedMotorModal] = useState<{ motor: any; tankName: string } | null>(null);
   const [deviceStatusMap, setDeviceStatusMap] = useState<Record<string, { activeMotors: number; trippedMotors: number; currentAmperes?: number; hasElectricalAmpere?: boolean; operatingMode?: 'AUTO' | 'MANUAL' | 'STANDBY' | 'TRIP'; meterAmperesMap?: Record<string, number> }>>({});
 
@@ -754,14 +762,6 @@ const DashboardPage: React.FC = () => {
   };
 
   const fetchLayoutForDevice = async (devId: string) => {
-    try {
-      const data = await frappeGetLayout();
-      if (data && data.device_id === devId && data.tanks && data.tanks.length > 0) {
-        setLayout(data);
-        return;
-      }
-    } catch { }
-
     let cTanks: any = null;
     let cMotors: any = null;
     try {
@@ -873,10 +873,15 @@ const DashboardPage: React.FC = () => {
     };
     init();
 
+    let pollTick = 0;
     timerRef.current = window.setInterval(() => {
-      fetchTelemetryForDevice(selectedDeviceIdRef.current);
-      if (userDevices.length > 0) {
-        fetchAllDevicesTelemetry(userDevices);
+      pollTick += 1;
+      const tab = activeTabRef.current;
+      if (tab === 'telemetry' || tab === 'map' || tab === 'digital_twin') {
+        fetchTelemetryForDevice(selectedDeviceIdRef.current);
+      }
+      if (userDevicesRef.current.length > 0 && (tab === 'map' ? pollTick % 2 === 0 : (tab === 'telemetry' && pollTick % 4 === 0))) {
+        fetchAllDevicesTelemetry(userDevicesRef.current);
       }
     }, POLL_INTERVAL);
 

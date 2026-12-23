@@ -114,7 +114,7 @@ export const WaterQualityDashboard: React.FC = () => {
 
   useEffect(() => {
     fetchWQ();
-    const interval = setInterval(fetchWQ, 10000);
+    const interval = setInterval(fetchWQ, 5000);
     return () => clearInterval(interval);
   }, []);
 
