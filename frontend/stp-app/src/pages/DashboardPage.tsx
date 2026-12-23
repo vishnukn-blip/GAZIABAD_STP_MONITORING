@@ -1492,6 +1492,8 @@ const DashboardPage: React.FC = () => {
                 <CameraMonitoring deviceId="98203928" deviceName="UTL Plant #98203928" isWaterQualityUser={true} />
               ) : activeTab === 'telemetry' || activeTab === 'motor_status' ? (
                 <UTLMotorStatusDashboard />
+              ) : activeTab === 'reports' ? (
+                <ReportView userDevices={userDevices} selectedDeviceId="98203928" onSelectDevice={handleDeviceChange} isWaterQualityUser={true} />
               ) : (
                 <WaterQualityDashboard />
               )}
